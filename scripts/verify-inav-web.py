@@ -13,7 +13,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import perf_counter
 
-from playwright.async_api import async_playwright
+from playwright.async_api import TimeoutError as BrowserTimeout, async_playwright
 
 # Only the serial port is substituted. The connection flow, parser, scheduler and all pages are production code.
 WEB_SERIAL = """
@@ -96,8 +96,14 @@ async def verify(args, url):
         by_id = page.get_by_test_id
 
         async def connect():
+            first = len(bridge.commands)
             await by_id('start-configure').click()
-            await by_id('main-tabs').wait_for()
+            try:
+                await by_id('main-tabs').wait_for()
+            except BrowserTimeout as error:
+                notice = by_id('home-connect-message')
+                message = await notice.inner_text() if await notice.is_visible() else 'No connection notice'
+                raise AssertionError(f'Port {bridge.port}, requests {bridge.commands[first:]}, {message}') from error
 
         async def visit(tab, screen):
             start = perf_counter()
@@ -147,6 +153,7 @@ async def verify(args, url):
                 for tab, panel in [('GPS','inav-gps-statistics'), ('NAVIGATION','inav-navigation'),
                                    ('SENSORS','inav-sensor-health'), ('SETUP','family-setup')]:
                     await visit(tab, panel)
+            inav_transitions = len(timings)
             counts = dict(Counter(bridge.commands))
             assert set(counts) == {1, 2, 4, 106, 108, 121, 151, 166}, counts
             await disconnect('family-disconnect')
@@ -172,8 +179,40 @@ async def verify(args, url):
             await connect()
             await by_id('family-setup').get_by_text('INAV · MSP 2.5').wait_for()
             assert await by_id('main-rail-CLI').count() == 0
+            await disconnect('family-disconnect')
+            for _ in range(10):
+                for port, control, gps_panel in [
+                    (args.inav_port, 'family-disconnect', 'inav-gps-statistics'),
+                    (5761, 'setup-chrome-disconnect', 'gps-configuration-panel'),
+                ]:
+                    bridge.port = port
+                    await connect()
+                    await visit('GPS', gps_panel)
+                    await visit('SETUP', control)
+                    await disconnect(control)
+            bridge.port = 5761
+            await connect()
+            await by_id('main-rail-CLI').wait_for()
+            betaflight_tabs = ['SETUP', 'MOTORS', 'PORTS', 'GPS', 'CONFIGURATIONS', 'RECEIVER', 'PID', 'MODES',
+                           'FAILSAFE', 'POWER', 'OSD', 'VTX', 'LED', 'SENSORS', 'BLACKBOX', 'PRESETS']
+            for width, height in [(1280, 800), (3440, 2440)]:
+                await page.set_viewport_size({'width': width, 'height': height})
+                for tab in betaflight_tabs:
+                    await visit(tab, 'main-tab-panel-' + tab)
+                    assert (await by_id('main-tab-panel-' + tab).inner_text()).strip(), tab
+                    assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), tab
+            # CLI takes exclusive ownership on entry. Ordinary tab clicks must respect it.
+            await visit('CLI', 'main-tab-panel-CLI')
+            await page.set_viewport_size({'width': 1280, 'height': 800})
+            await by_id('main-tab-panel-CLI').wait_for()
+            await by_id('main-rail-SETUP').click()
+            await by_id('web-alert-title').get_by_text('جلسة CLI نشطة').wait_for()
+            await by_id('web-alert-button-0').click()
+            assert await by_id('main-tab-panel-CLI').is_visible()
             assert not errors, errors
-            print(json.dumps({'inav_commands': counts, 'inav_transitions': len(timings)-2,
+            print(json.dumps({'inav_commands': counts, 'inav_transitions': inav_transitions,
+                              'betaflight_tab_widths': [1280, 3440], 'cli_exclusive_guard': True,
+                              'alternating_connections': 20,
                               'viewport_sizes': sizes, 'measured_widths': widths, 'p95_ms_all_transitions': sorted(timings)[int(len(timings)*.95)],
                               'betaflight_tabs': 17, 'inav_tabs': 4, 'unknown_api_tabs': 1, 'page_errors': errors}))
         finally:
