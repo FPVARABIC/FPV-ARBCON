@@ -23,6 +23,7 @@ import {
   GENERAL_FEATURES,
   bitEnabled,
   createGeneralConfigurationDraft,
+  draftBeeperConfiguration,
   featureIsAvailable,
   generalConfigurationChangedCount,
   generalConfigurationDraftsEqual,
@@ -473,6 +474,7 @@ export default function ConfigurationsScreen({
         );
   const motorStopEnabled =
     snapshot !== undefined && bitEnabled(snapshot.featureMaskRaw, 4);
+  const beeper = draft && draftBeeperConfiguration(draft);
   const dshotCapable =
     snapshot !== undefined &&
     [5, 6, 7, 8].includes(snapshot.advanced.motorProtocolRaw);
@@ -744,6 +746,7 @@ export default function ConfigurationsScreen({
               ) : null}
             </View>
 
+            {beeper ? (
             <View style={[styles.columns, !wide && styles.singleColumn]}>
               <View style={[styles.card, styles.column]}>
                 <Text style={styles.cardEyebrow}>
@@ -762,13 +765,13 @@ export default function ConfigurationsScreen({
                       `configurationsSystem.beeper.${condition.key}`,
                     )}
                     value={
-                      !bitEnabled(draft.disabledBeeperMask, condition.bit)
+                      !bitEnabled(beeper.disabledMask, condition.bit)
                     }
                     disabled={busy}
                     onChange={enabled =>
                       update({
                         disabledBeeperMask: setMaskBit(
-                          draft.disabledBeeperMask,
+                          beeper.disabledMask,
                           condition.bit,
                           !enabled,
                         ),
@@ -805,11 +808,11 @@ export default function ConfigurationsScreen({
                       onPress={() => update({ dshotBeaconTone: tone })}
                       style={[
                         styles.choice,
-                        draft.dshotBeaconTone === tone && styles.choiceActive,
+                        beeper.dshotBeaconTone === tone && styles.choiceActive,
                       ]}
                       accessibilityRole="radio"
                       accessibilityState={{
-                        selected: draft.dshotBeaconTone === tone,
+                        selected: beeper.dshotBeaconTone === tone,
                         disabled: busy || !dshotCapable,
                       }}
                       testID={`configurations-dshot-tone-${tone}`}
@@ -817,7 +820,7 @@ export default function ConfigurationsScreen({
                       <Text
                         style={[
                           styles.choiceText,
-                          draft.dshotBeaconTone === tone &&
+                          beeper.dshotBeaconTone === tone &&
                             styles.choiceTextActive,
                         ]}
                       >
@@ -836,17 +839,17 @@ export default function ConfigurationsScreen({
                     )}
                     value={
                       !bitEnabled(
-                        draft.disabledDshotBeaconMask,
+                        beeper.disabledDshotBeaconMask,
                         condition.bit,
                       )
                     }
                     disabled={
-                      busy || !dshotCapable || draft.dshotBeaconTone === 0
+                      busy || !dshotCapable || beeper.dshotBeaconTone === 0
                     }
                     onChange={enabled =>
                       update({
                         disabledDshotBeaconMask: setMaskBit(
-                          draft.disabledDshotBeaconMask,
+                          beeper.disabledDshotBeaconMask,
                           condition.bit,
                           !enabled,
                         ),
@@ -857,6 +860,11 @@ export default function ConfigurationsScreen({
                 ))}
               </View>
             </View>
+            ) : (
+              <Text style={styles.limitNote} testID="configurations-beeper-unavailable">
+                {t('configurationsSystem.beeperUnavailable')}
+              </Text>
+            )}
 
             <View style={styles.card} testID="configurations-destinations">
               <Text style={styles.cardEyebrow}>

@@ -14,6 +14,7 @@ import {
   MSP_REBOOT,
   MSP_RX_CONFIG,
   MSP_SET_FEATURE_CONFIG,
+  MSP_SET_BEEPER_CONFIG,
   MSP_STATUS_EX,
 } from '../../../core/protocol/msp/commands/mspCommands';
 import { createGeneralConfigurationDraft } from '../../../core/state/generalConfigurationModel';
@@ -172,18 +173,18 @@ function harness() {
 
 function enqueueSnapshot(
   client: FakeClient,
-  options: { featureMask?: number; pid?: number; motorProtocol?: number } = {},
+  options: { featureMask?: number; pid?: number; motorProtocol?: number; beeper?: Script; craft?: string } = {},
 ) {
   client.enqueue(MSP_FEATURE_CONFIG, {
     payload: u32(options.featureMask ?? 0),
   });
-  client.enqueue(MSP_BEEPER_CONFIG, { payload: new Uint8Array(9) });
+  client.enqueue(MSP_BEEPER_CONFIG, options.beeper ?? { payload: new Uint8Array(9) });
   client.enqueue(MSP_ARMING_CONFIG, {
     payload: Uint8Array.from([5, 0, 25, 0]),
   });
   client.enqueue(
     MSP2_GET_TEXT,
-    { payload: textPayload(2, 'QUAD') },
+    { payload: textPayload(2, options.craft ?? 'QUAD') },
     { payload: textPayload(1, 'PILOT') },
   );
   client.enqueue(MSP_RX_CONFIG, { payload: rxPayload() });
@@ -216,6 +217,33 @@ describe('GeneralConfigurationController', () => {
       MSP_ADVANCED_CONFIG,
       MSP_BUILD_INFO,
     ]);
+  });
+
+  it('loads and verifies a name change on a build without a beeper, and rejects invented beeper edits', async () => {
+    const h = harness();
+    const missing = {reject: {code: 'MSP_REMOTE_ERROR'}};
+    enqueueSnapshot(h.client, {beeper: missing});
+    const loaded = await h.controller.load(key);
+    if (loaded.kind !== 'LOADED') throw new Error('expected a snapshot without a beeper');
+    expect(loaded.snapshot.beeper).toBeUndefined();
+    const draft = createGeneralConfigurationDraft(loaded.snapshot);
+    expect(draft.dshotBeaconTone).toBeUndefined();
+    expect((await h.controller.save(key, loaded.snapshot, {...draft, dshotBeaconTone: 3})).kind).toBe('REJECTED');
+    enqueueSnapshot(h.client, {beeper: missing});
+    h.client.enqueue(MSP_BOXIDS, {payload: Uint8Array.of(0)});
+    h.client.enqueue(MSP_STATUS_EX, {payload: statusPayload(false)});
+    h.client.enqueue(MSP2_SET_TEXT, {payload: EMPTY});
+    h.client.enqueue(MSP_EEPROM_WRITE, {payload: EMPTY});
+    enqueueSnapshot(h.client, {beeper: missing, craft: 'WEB'});
+    h.client.enqueue(MSP_REBOOT, {payload: EMPTY});
+    expect(await h.controller.save(key, loaded.snapshot, {...draft, craftName: 'WEB'})).toMatchObject({kind: 'SAVED_VERIFIED'});
+    expect(h.client.calls.map(c => c.command)).not.toContain(MSP_SET_BEEPER_CONFIG);
+  });
+
+  it.each([{reject: {code: 'MSP_TIMEOUT'}}, {payload: Uint8Array.of(1)}])('preserves failed or malformed beeper reads as errors', async beeper => {
+    const h = harness();
+    enqueueSnapshot(h.client, {beeper});
+    expect((await h.controller.load(key)).kind).toBe('FAILED');
   });
 
   it('fails closed BELOW the reviewed MSP API, and opens above it', async () => {

@@ -128,7 +128,7 @@ class PortBridge:
         await self.writer.drain()
 
 
-async def verify(args, url, restart_inav):
+async def verify(args, url, restart_inav, switch_betaflight):
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium, args=['--no-sandbox', '--disable-dev-shm-usage'])
         page = await browser.new_page(viewport={'width': 1440, 'height': 900}, locale='ar')
@@ -374,6 +374,37 @@ async def verify(args, url, restart_inav):
                     await visit('GPS', gps_panel)
                     await visit('SETUP', control)
                     await disconnect(control)
+            bf_editor_checks = 0
+            if args.betaflight_editors:
+                switch_betaflight('editors')
+                bridge.port = 5761
+                await connect()
+                await visit('PORTS', 'ports-gps-integration')
+                assert await page.locator('[data-testid^="ports-card-toggle-"]').count() > 0
+                await visit('MODES', 'modes-mode-0')
+                await visit('CONFIGURATIONS', 'configurations-craft-name')
+                await by_id('configurations-beeper-unavailable').wait_for()
+                assert await by_id('configurations-beeper-rxLost').count() == 0
+                original = await by_id('configurations-craft-name').input_value()
+                new_name = 'AR WEB CHECK' if original != 'AR WEB CHECK' else 'AR WEB TEST'
+                for value in (new_name, original):
+                    mark = len(bridge.commands)
+                    await by_id('configurations-craft-name').fill(value)
+                    await by_id('configurations-save').click()
+                    await by_id('web-alert-button-1').click()
+                    await by_id('configurations-save-outcome').get_by_text('تم الحفظ في الذاكرة الدائمة والتحقق', exact=False).wait_for()
+                    sent = [c for c in bridge.commands[mark:] if c in (0x3007, 185, 250, 68)]
+                    assert sent == [0x3007, 250, 68], sent
+                    await visit('SETUP', 'setup-chrome-disconnect')
+                    await disconnect('setup-chrome-disconnect')
+                    switch_betaflight('editors')  # Same backing EEPROM, fresh process and session.
+                    await connect()
+                    await visit('CONFIGURATIONS', 'configurations-craft-name')
+                    assert await by_id('configurations-craft-name').input_value() == value
+                    bf_editor_checks += 1
+                await visit('SETUP', 'setup-chrome-disconnect')
+                await disconnect('setup-chrome-disconnect')
+                switch_betaflight('legacy')
             bridge.port = 5761
             await connect()
             await by_id('main-rail-CLI').wait_for()
@@ -398,7 +429,7 @@ async def verify(args, url, restart_inav):
                               'betaflight_tab_widths': [1280, 3440], 'cli_exclusive_guard': True,
                               'alternating_connections': 20,
                               'viewport_sizes': sizes, 'measured_widths': widths, 'p95_ms_all_transitions': sorted(timings)[int(len(timings)*.95)],
-                              'betaflight_tabs': 17, 'inav_tabs': 7, 'editor_writes': [general_writes, port_writes, mode_writes], 'editor_field_widths': editor_widths, 'cold_restarts': 2, 'lost_eeprom_ack': bridge.dropped, 'unknown_api_tabs': 1, 'page_errors': errors}))
+                              'betaflight_tabs': 17, 'betaflight_1_47_cold_readbacks': bf_editor_checks, 'inav_tabs': 7, 'editor_writes': [general_writes, port_writes, mode_writes], 'editor_field_widths': editor_widths, 'cold_restarts': 2, 'lost_eeprom_ack': bridge.dropped, 'unknown_api_tabs': 1, 'page_errors': errors}))
         finally:
             await bridge.close()
             await browser.close()
@@ -413,6 +444,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inav', required=True, type=Path, help='INAV 9.1.0 SITL executable')
     parser.add_argument('--betaflight', required=True, type=Path, help='Betaflight 4.5.2 SITL executable')
+    parser.add_argument('--betaflight-editors', type=Path, help='Optional stock Betaflight 2025.12.2 SITL for read/write checks on API 1.47')
     parser.add_argument('--chromium', help='Use this browser instead of the installed Playwright Chromium')
     parser.add_argument('--dist', type=Path, default=Path('dist-web'))
     parser.add_argument('--inav-port', type=int, default=15760)
@@ -436,6 +468,15 @@ def main():
             process.wait(5)
             start('inav', binary, options, folder)
 
+        def switch_betaflight(version):
+            process, _, _, _ = running['betaflight']
+            process.kill()
+            process.wait(5)
+            folder = Path(temp) / ('betaflight-editors' if version == 'editors' else 'betaflight')
+            folder.mkdir(exist_ok=True)
+            binary = args.betaflight_editors if version == 'editors' else args.betaflight
+            start('betaflight', binary, [], folder)
+
         for name, binary, options in [('inav', args.inav, [f'--tcpbaseport={args.inav_port}']),
                                       ('betaflight', args.betaflight, [])]:
             folder = Path(temp) / name
@@ -447,7 +488,7 @@ def main():
         server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/', restart_inav))
+        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/', restart_inav, switch_betaflight))
 
 
 if __name__ == '__main__':

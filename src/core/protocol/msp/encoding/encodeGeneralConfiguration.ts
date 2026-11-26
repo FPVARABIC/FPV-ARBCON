@@ -9,6 +9,7 @@ import type { MspRxConfig } from '../decoding/decodeRxConfig';
 import {
   generalConfigurationDraftsEqual,
   createGeneralConfigurationDraft,
+  draftBeeperConfiguration,
   validateGeneralConfigurationDraft,
   type GeneralConfigurationDraft,
   type GeneralConfigurationSnapshot,
@@ -138,21 +139,13 @@ export function encodeChangedGeneralConfiguration(
     view.setUint32(0, draft.featureMaskRaw, true);
     writes.push(Object.freeze({ group: 'FEATURE', payload: bytes }));
   }
-  if (
+  const beeper = draftBeeperConfiguration(draft);
+  if (beeper && (
     draft.disabledBeeperMask !== current.disabledBeeperMask ||
     draft.disabledDshotBeaconMask !== current.disabledDshotBeaconMask ||
     draft.dshotBeaconTone !== current.dshotBeaconTone
-  ) {
-    writes.push(
-      Object.freeze({
-        group: 'BEEPER',
-        payload: encodeBeeperConfiguration({
-          disabledMask: draft.disabledBeeperMask,
-          disabledDshotBeaconMask: draft.disabledDshotBeaconMask,
-          dshotBeaconTone: draft.dshotBeaconTone,
-        }),
-      }),
-    );
+  )) {
+    writes.push(Object.freeze({ group: 'BEEPER', payload: encodeBeeperConfiguration(beeper) }));
   }
   if (
     draft.autoDisarmDelaySeconds !== current.autoDisarmDelaySeconds ||

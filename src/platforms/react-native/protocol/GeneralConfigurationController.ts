@@ -17,6 +17,7 @@ import {
   MSP_STATUS_EX,
   BoxIdsAcquisition,
   createGeneralConfigurationDraft,
+  draftBeeperConfiguration,
   createMspOperationCoordinator,
   decodeAdvancedConfig,
   decodeArmingConfig,
@@ -411,11 +412,7 @@ export class GeneralConfigurationController {
                 gyroCalibrationOnFirstArm:
                   draft.gyroCalibrationOnFirstArm,
               }),
-              beeper: Object.freeze({
-                disabledMask: draft.disabledBeeperMask,
-                disabledDshotBeaconMask: draft.disabledDshotBeaconMask,
-                dshotBeaconTone: draft.dshotBeaconTone,
-              }),
+              beeper: draftBeeperConfiguration(draft),
               advanced: Object.freeze({
                 ...original.advanced,
                 pidProcessDenom: draft.pidProcessDenom,
@@ -495,9 +492,15 @@ export class GeneralConfigurationController {
       (await requester.request(MSP_FEATURE_CONFIG, EMPTY, { wireFormat: 'v1' }))
         .payload,
     ).enabledFeaturesRaw;
-    const beeper = decodeBeeperConfig(
-      (await requester.request(MSP_BEEPER_CONFIG, EMPTY, { wireFormat: 'v1' }))
-        .payload,
+    // Firmware built without USE_BEEPER explicitly rejects this optional group.
+    // A timeout or malformed affirmative response still invalidates the read.
+    const beeper = await requester.request(MSP_BEEPER_CONFIG, EMPTY, {wireFormat: 'v1'}).then(
+      frame => decodeBeeperConfig(frame.payload),
+      (error: unknown) => {
+        if (typeof error === 'object' && error !== null &&
+          'code' in error && error.code === 'MSP_REMOTE_ERROR') return undefined;
+        throw error;
+      },
     );
     const arming = decodeArmingConfig(
       (await requester.request(MSP_ARMING_CONFIG, EMPTY, { wireFormat: 'v1' }))

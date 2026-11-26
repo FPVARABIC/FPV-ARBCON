@@ -127,6 +127,7 @@ export {
   BEEPER_EDITABLE_MASK,
   DSHOT_BEACON_EDITABLE_MASK,
   createGeneralConfigurationDraft,
+  draftBeeperConfiguration,
   bitEnabled,
   setMaskBit,
   featureIsAvailable,

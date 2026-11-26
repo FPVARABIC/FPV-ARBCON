@@ -78,7 +78,7 @@ export const DSHOT_BEACON_EDITABLE_MASK = maskFor(
 export interface GeneralConfigurationSnapshot {
   readonly featureMaskRaw: number;
   readonly arming: MspArmingConfig;
-  readonly beeper: MspBeeperConfig;
+  readonly beeper?: MspBeeperConfig;
   readonly advanced: MspAdvancedConfig;
   readonly rx: MspRxConfig;
   readonly craftName: string;
@@ -89,9 +89,9 @@ export interface GeneralConfigurationSnapshot {
 
 export interface GeneralConfigurationDraft {
   readonly featureMaskRaw: number;
-  readonly disabledBeeperMask: number;
-  readonly disabledDshotBeaconMask: number;
-  readonly dshotBeaconTone: number;
+  readonly disabledBeeperMask?: number;
+  readonly disabledDshotBeaconMask?: number;
+  readonly dshotBeaconTone?: number;
   readonly autoDisarmDelaySeconds: number;
   readonly smallAngleDegrees: number;
   readonly gyroCalibrationOnFirstArm: boolean;
@@ -118,10 +118,10 @@ export function createGeneralConfigurationDraft(
 ): GeneralConfigurationDraft {
   return Object.freeze({
     featureMaskRaw: snapshot.featureMaskRaw >>> 0,
-    disabledBeeperMask: snapshot.beeper.disabledMask >>> 0,
+    disabledBeeperMask: snapshot.beeper && (snapshot.beeper.disabledMask >>> 0),
     disabledDshotBeaconMask:
-      snapshot.beeper.disabledDshotBeaconMask >>> 0,
-    dshotBeaconTone: snapshot.beeper.dshotBeaconTone,
+      snapshot.beeper && (snapshot.beeper.disabledDshotBeaconMask >>> 0),
+    dshotBeaconTone: snapshot.beeper?.dshotBeaconTone,
     autoDisarmDelaySeconds: snapshot.arming.autoDisarmDelaySeconds,
     smallAngleDegrees: snapshot.arming.smallAngleDegrees,
     gyroCalibrationOnFirstArm:
@@ -131,6 +131,21 @@ export function createGeneralConfigurationDraft(
     craftName: snapshot.craftName,
     pilotName: snapshot.pilotName,
   });
+}
+
+export function draftBeeperConfiguration(
+  draft: GeneralConfigurationDraft,
+): MspBeeperConfig | undefined {
+  if (
+    draft.disabledBeeperMask === undefined ||
+    draft.disabledDshotBeaconMask === undefined ||
+    draft.dshotBeaconTone === undefined
+  ) return undefined;
+  return {
+    disabledMask: draft.disabledBeeperMask,
+    disabledDshotBeaconMask: draft.disabledDshotBeaconMask,
+    dshotBeaconTone: draft.dshotBeaconTone,
+  };
 }
 
 export function bitEnabled(mask: number, bit: number): boolean {
@@ -199,28 +214,27 @@ export function validateGeneralConfigurationDraft(
     issues.push('AUTO_DISARM_INVALID');
   if (!integerIn(draft.pidProcessDenom, 1, 16))
     issues.push('PID_DENOM_INVALID');
-  if (!integerIn(draft.dshotBeaconTone, 0, 5))
-    issues.push('DSHOT_TONE_INVALID');
   if (
     (((draft.featureMaskRaw ^ original.featureMaskRaw) >>> 0) &
       ~GENERAL_FEATURE_EDITABLE_MASK) !==
     0
   )
     issues.push('UNOWNED_FEATURE_CHANGED');
-  if (
-    (((draft.disabledBeeperMask ^ original.beeper.disabledMask) >>> 0) &
-      ~BEEPER_EDITABLE_MASK) !==
-    0
-  )
+  const beeper = draftBeeperConfiguration(draft);
+  if (beeper && original.beeper) {
+    if (!integerIn(beeper.dshotBeaconTone, 0, 5)) issues.push('DSHOT_TONE_INVALID');
+    if (!integerIn(beeper.disabledMask, 0, 0xffffffff) ||
+      (((beeper.disabledMask ^ original.beeper.disabledMask) >>> 0) & ~BEEPER_EDITABLE_MASK) !== 0)
+      issues.push('UNOWNED_BEEPER_CHANGED');
+    if (!integerIn(beeper.disabledDshotBeaconMask, 0, 0xffffffff) ||
+      (((beeper.disabledDshotBeaconMask ^ original.beeper.disabledDshotBeaconMask) >>> 0) & ~DSHOT_BEACON_EDITABLE_MASK) !== 0)
+      issues.push('UNOWNED_DSHOT_CHANGED');
+  } else if (
+    original.beeper || draft.disabledBeeperMask !== undefined ||
+    draft.disabledDshotBeaconMask !== undefined || draft.dshotBeaconTone !== undefined
+  ) {
     issues.push('UNOWNED_BEEPER_CHANGED');
-  if (
-    (((draft.disabledDshotBeaconMask ^
-      original.beeper.disabledDshotBeaconMask) >>>
-      0) &
-      ~DSHOT_BEACON_EDITABLE_MASK) !==
-    0
-  )
-    issues.push('UNOWNED_DSHOT_CHANGED');
+  }
   return Object.freeze(issues);
 }
 
@@ -239,10 +253,10 @@ export function generalConfigurationSnapshotsEqual(
     left.arming.smallAngleDegrees === right.arming.smallAngleDegrees &&
     left.arming.gyroCalibrationOnFirstArm ===
       right.arming.gyroCalibrationOnFirstArm &&
-    left.beeper.disabledMask === right.beeper.disabledMask &&
-    left.beeper.dshotBeaconTone === right.beeper.dshotBeaconTone &&
-    left.beeper.disabledDshotBeaconMask ===
-      right.beeper.disabledDshotBeaconMask &&
+    left.beeper?.disabledMask === right.beeper?.disabledMask &&
+    left.beeper?.dshotBeaconTone === right.beeper?.dshotBeaconTone &&
+    left.beeper?.disabledDshotBeaconMask ===
+      right.beeper?.disabledDshotBeaconMask &&
     advancedEqual(left.advanced, right.advanced) &&
     bytesEqual(left.rx.raw, right.rx.raw)
   );
