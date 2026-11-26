@@ -10,7 +10,7 @@
 
 import type { MspRequester } from '../../../core/protocol/msp';
 
-const ACTIVE_CLIENTS = new WeakSet<object>();
+const ACTIVE_CLIENTS = new WeakMap<object, Promise<void>>();
 
 export class MotorConfigurationTransactionInProgressError extends Error {
   constructor() {
@@ -38,7 +38,8 @@ export function acquireMotorConfigurationInterlock(
   if (ACTIVE_CLIENTS.has(key)) {
     throw new MotorConfigurationTransactionInProgressError();
   }
-  ACTIVE_CLIENTS.add(key);
+  let signalRelease!: () => void;
+  ACTIVE_CLIENTS.set(key, new Promise<void>(resolve => { signalRelease = resolve; }));
   let released = false;
   return Object.freeze({
     release: () => {
@@ -47,6 +48,22 @@ export function acquireMotorConfigurationInterlock(
       }
       released = true;
       ACTIVE_CLIENTS.delete(key);
+      signalRelease();
     },
   });
+}
+
+// Only an initial, non-mutating screen read may wait behind an existing
+// operation. Saves and motor operations keep the synchronous rejection above.
+export async function acquireConfigurationReadInterlock(
+  client: MspRequester,
+  assertCurrent: () => void,
+): Promise<MotorConfigurationInterlockLease> {
+  let pending = ACTIVE_CLIENTS.get(client);
+  while (pending) {
+    await pending;
+    assertCurrent();
+    pending = ACTIVE_CLIENTS.get(client);
+  }
+  return acquireMotorConfigurationInterlock(client);
 }

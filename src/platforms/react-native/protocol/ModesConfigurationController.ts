@@ -40,6 +40,7 @@ import {MutationLedger, MutationStoppedError, type PartialApplyEvidence} from '.
 import {isSupportedConfigurationApi} from './betaflightApiSupport';
 import {
   acquireMotorConfigurationInterlock,
+  acquireConfigurationReadInterlock,
   MotorConfigurationTransactionInProgressError,
 } from './motorConfigurationInterlock';
 
@@ -154,8 +155,9 @@ export class ModesConfigurationController {
     const {client, scheduler, epoch} = captured;
     let interlock;
     try {
-      interlock = acquireMotorConfigurationInterlock(client);
+      interlock = await acquireConfigurationReadInterlock(client, () => this.assertLive(key, client, epoch));
     } catch (error) {
+      if (error instanceof ModesPreflightError) return {kind: 'REJECTED', reason: error.reason};
       return error instanceof MotorConfigurationTransactionInProgressError
         ? {kind: 'REJECTED', reason: 'CONFIGURATION_BUSY'}
         : {kind: 'FAILED', error};

@@ -64,6 +64,7 @@ import {
 } from './setupAppStateTelemetryOwner';
 import {
   acquireMotorConfigurationInterlock,
+  acquireConfigurationReadInterlock,
   MotorConfigurationTransactionInProgressError,
 } from './motorConfigurationInterlock';
 
@@ -270,8 +271,9 @@ export class PortsConfigurationController {
     const { client, scheduler, epoch, identity } = captured;
     let interlock;
     try {
-      interlock = acquireMotorConfigurationInterlock(client);
+      interlock = await acquireConfigurationReadInterlock(client, () => this.assertLive(sessionKey, client, epoch));
     } catch (error) {
+      if (error instanceof PortsPreflightError) return {kind: 'REJECTED', reason: error.reason};
       return error instanceof MotorConfigurationTransactionInProgressError
         ? { kind: 'REJECTED', reason: 'CONFIGURATION_BUSY' }
         : { kind: 'FAILED', error };
