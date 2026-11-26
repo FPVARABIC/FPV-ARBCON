@@ -173,7 +173,7 @@ const navigationTab: MainTabDefinition = {key: 'NAVIGATION', labelKey: 'inavWork
 const completedTabs = MAIN_TABS.filter(tab => tab.implemented);
 export const WORKSPACE_TABS = {
   betaflight: completedTabs,
-  'inav-2.5': [...completedTabs.filter(tab => tab.key === 'SETUP' || tab.key === 'GPS'), navigationTab, ...completedTabs.filter(tab => tab.key === 'SENSORS')],
+  'inav-2.5': [...completedTabs.filter(tab => ['SETUP', 'PORTS', 'CONFIGURATIONS', 'MODES', 'GPS'].includes(tab.key)), navigationTab, ...completedTabs.filter(tab => tab.key === 'SENSORS')],
   identity: completedTabs.filter(tab => tab.key === 'SETUP'),
 } as const;
 

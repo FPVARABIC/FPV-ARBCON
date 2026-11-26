@@ -53,6 +53,7 @@ import type { MotorsDepartureGate } from './MotorsScreen';
 import { MOTOR_DEPARTURE_BOUND_MILLIS } from '../../core/state/motorDepartureGate';
 import type { MotorDepartureVerdict } from '../../core/state/motorDepartureGate';
 import PortsScreen from './PortsScreen';
+import {InavPortsEditor, InavGeneralEditor, InavModesEditor} from './InavConfigurationScreen';
 import GpsScreen from './GpsScreen';
 import ConfigurationsScreen from './ConfigurationsScreen';
 import ReceiverScreen from './ReceiverScreen';
@@ -179,6 +180,8 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
    * when called from a stale closure.
    */
   const tabBlurListeners = useRef(new Set<() => void>());
+  const inavEditorSaving = useRef(false);
+  const onInavSavingChange = useCallback((saving: boolean) => { inavEditorSaving.current = saving; }, []);
   const dirtyTabs = useRef(new Set<MainTabKey>());
   const subscribeTabBlur = useCallback((listener: () => void) => {
     tabBlurListeners.current.add(listener);
@@ -409,6 +412,10 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
         }
         return;
       }
+      if (inavEditorSaving.current) {
+        Alert.alert('جارٍ حفظ الإعدادات', 'انتظر نتيجة التحقق قبل الانتقال إلى شاشة أخرى.');
+        return;
+      }
       if (dirtyTabs.current.has(activeTab)) {
         // Motors must be made safe BEFORE asking what to do with an
         // unrelated configuration draft. The alert may remain open for an
@@ -505,9 +512,10 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
     () => ({
       sessionKey,
       onDirtyChange: reportPortsDirty,
+      onSavingChange: onInavSavingChange,
       onOpenGps: () => selectTab('GPS'),
     }),
-    [reportPortsDirty, selectTab, sessionKey],
+    [onInavSavingChange, reportPortsDirty, selectTab, sessionKey],
   );
   const gpsProps = useMemo(
     () => ({
@@ -526,8 +534,9 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
       onOpenPorts: () => selectTab('PORTS'),
       onOpenGps: () => selectTab('GPS'),
       onDirtyChange: reportConfigurationsDirty,
+      onSavingChange: onInavSavingChange,
     }),
-    [reportConfigurationsDirty, selectTab, sessionKey],
+    [onInavSavingChange, reportConfigurationsDirty, selectTab, sessionKey],
   );
   const receiverProps = useMemo(
     () => ({
@@ -551,8 +560,9 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
       sessionKey,
       onOpenMotors: () => selectTab('MOTORS'),
       onDirtyChange: reportModesDirty,
+      onSavingChange: onInavSavingChange,
     }),
-    [reportModesDirty, selectTab, sessionKey],
+    [onInavSavingChange, reportModesDirty, selectTab, sessionKey],
   );
   const failsafeProps = useMemo(
     () => ({
@@ -657,7 +667,7 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
           <TabPanel
             tabKey="PORTS"
             active={activeTab === 'PORTS'}
-            Screen={PortsScreen as never}
+            Screen={(profile === 'inav-2.5' ? InavPortsEditor : PortsScreen) as never}
             screenProps={portsProps}
           />
         ) : null}
@@ -676,7 +686,7 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
           <TabPanel
             tabKey="CONFIGURATIONS"
             active={activeTab === 'CONFIGURATIONS'}
-            Screen={ConfigurationsScreen as never}
+            Screen={(profile === 'inav-2.5' ? InavGeneralEditor : ConfigurationsScreen) as never}
             screenProps={configurationsProps}
           />
         ) : null}
@@ -700,7 +710,7 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
           <TabPanel
             tabKey="MODES"
             active={activeTab === 'MODES'}
-            Screen={ModesScreen as never}
+            Screen={(profile === 'inav-2.5' ? InavModesEditor : ModesScreen) as never}
             screenProps={modesProps}
           />
         ) : null}

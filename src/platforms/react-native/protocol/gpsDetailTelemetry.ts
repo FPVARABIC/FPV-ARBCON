@@ -42,6 +42,7 @@ interface ActiveRegistration {
 
 const gpsRegistrations = new Map<string, ActiveRegistration>();
 const navigationRegistrations = new Map<string, ActiveRegistration>();
+const modeRegistrations = new Map<string, ActiveRegistration>();
 const sensorRegistrations = new Map<string, ActiveRegistration>();
 
 /**
@@ -100,6 +101,18 @@ export function acquireGpsDetailTelemetry(
           }),
     ],
   );
+}
+
+export const INAV_ACTIVE_MODES_POLL_ID = 'inav-active-modes';
+export function acquireInavActiveModes(key: SetupUiSessionKey): () => void {
+  return acquireScreenPolls(key, modeRegistrations, (scheduler, profile) => profile === 'inav-2.5'
+    ? [scheduler.registerPoll({
+        id: INAV_ACTIVE_MODES_POLL_ID, command: 113, intervalMs: 700, staleAfterMs: 2200, priority: -1,
+        decode: bytes => {
+          if (!bytes.length || bytes.length % 4 !== 0) throw new Error('Invalid INAV active mode mask');
+          return Array.from(bytes);
+        },
+      })] : []);
 }
 
 export function acquireInavSensorHealth(

@@ -18,16 +18,36 @@ from playwright.async_api import TimeoutError as BrowserTimeout, async_playwrigh
 # Only the serial port is substituted. The connection flow, parser, scheduler and all pages are production code.
 WEB_SERIAL = """
 (() => {
+  let opened = false, input = null, sink = null, waiting = [];
+  window.receiveSerial = data => {
+    if (!opened) return;
+    const bytes = Uint8Array.from(data);
+    if (sink) sink.enqueue(bytes);
+    else waiting.push(bytes);
+  };
   const port = {
     getInfo: () => ({ usbVendorId: 0x0483, usbProductId: 0x5740 }),
+    get readable() {
+      if (!opened) return null;
+      if (!input) input = new ReadableStream({
+        start(controller) {
+          sink = controller;
+          for (const bytes of waiting) sink.enqueue(bytes);
+          waiting = [];
+        },
+        cancel() { sink = null; input = null; waiting = []; }
+      });
+      return input;
+    },
     async open() {
-      this.readable = new ReadableStream({start(c) {
-        window.receiveSerial = data => c.enqueue(Uint8Array.from(data));
-      }});
+      opened = true;
       this.writable = new WritableStream({write: data => window.sendSerial(Array.from(data))});
       await window.openSerial();
     },
-    async close() { await window.closeSerial(); this.readable = this.writable = null; },
+    async close() {
+      await window.closeSerial();
+      opened = false; sink = null; input = null; waiting = []; this.writable = null;
+    },
     async setSignals() {}
   };
   const serial = new EventTarget();
@@ -46,12 +66,35 @@ class PortBridge:
         self.pump = None
         self.commands = []
         self.future_api = False
+        self.drop_ack = None
+        self.waiting_ack = None
+        self.dropped = []
 
     async def open(self):
-        reader, self.writer = await asyncio.open_connection('127.0.0.1', self.port)
+        for attempt in range(40):
+            try:
+                reader, self.writer = await asyncio.open_connection('127.0.0.1', self.port)
+                break
+            except ConnectionRefusedError:
+                if attempt == 39:
+                    raise
+                await asyncio.sleep(.05)
 
         async def receive():
+            buffered = b''
             while data := await reader.read(8192):
+                if self.waiting_ack is not None:
+                    buffered += data
+                    if len(buffered) < 9:
+                        continue
+                    expected = self.waiting_ack
+                    assert buffered[:3] == b'$X>' and int.from_bytes(buffered[4:6], 'little') == expected, (expected, buffered)
+                    assert buffered[6:8] == b'\x00\x00', buffered
+                    data, buffered = buffered[9:], b''
+                    self.dropped.append(expected)
+                    self.waiting_ack = None
+                    if not data:
+                        continue
                 await self.page.evaluate('bytes => window.receiveSerial(bytes)', list(data))
 
         self.pump = asyncio.create_task(receive())
@@ -79,11 +122,13 @@ class PortBridge:
         if self.future_api and command == 1:
             await self.page.evaluate('b => window.receiveSerial(b)', [36,77,62,3,1,0,2,6,6])
             return
+        if self.drop_ack == command:
+            self.waiting_ack, self.drop_ack = command, None
         self.writer.write(packet)
         await self.writer.drain()
 
 
-async def verify(args, url):
+async def verify(args, url, restart_inav):
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium, args=['--no-sandbox', '--disable-dev-shm-usage'])
         page = await browser.new_page(viewport={'width': 1440, 'height': 900}, locale='ar')
@@ -109,7 +154,12 @@ async def verify(args, url):
             start = perf_counter()
             # A resize can replace the rail with the strip before a click settles.
             await page.locator(f'[data-testid="main-rail-{tab}"]:visible, [data-testid="main-tab-{tab}"]:visible').click()
-            await by_id(screen).wait_for(state='visible')
+            try:
+                await by_id(screen).wait_for(state='visible')
+            except BrowserTimeout as error:
+                panel = by_id('main-tab-panel-' + tab)
+                detail = await panel.inner_text() if await panel.is_visible() else await page.locator('body').inner_text()
+                raise AssertionError(f'{tab} / {screen}, recent MSP {bridge.commands[-14:]}, {detail[-900:]}') from error
             timings.append(round((perf_counter() - start) * 1000))
 
         async def disconnect(control):
@@ -121,7 +171,7 @@ async def verify(args, url):
             await page.goto(url)
             await connect()
             await by_id('family-setup').get_by_text('INAV · MSP 2.5').wait_for()
-            assert await page.locator('[data-testid^="main-rail-"]').count() == 4
+            assert await page.locator('[data-testid^="main-rail-"]').count() == 7
             sizes = [(768, 820), (1024, 768), (1366, 768), (1920, 1080), (2560, 1440), (3440, 2440)]
             for width, height in sizes:
                 await page.set_viewport_size({'width': width, 'height': height})
@@ -156,6 +206,140 @@ async def verify(args, url):
             inav_transitions = len(timings)
             counts = dict(Counter(bridge.commands))
             assert set(counts) == {1, 2, 4, 106, 108, 121, 151, 166}, counts
+            editor_widths = []
+            for width, height in sizes:
+                await page.set_viewport_size({'width': width, 'height': height})
+                measured = {}
+                for tab, field in [('PORTS', 'inav-port-select'), ('CONFIGURATIONS', 'inav-general-name'), ('MODES', 'inav-mode-add')]:
+                    await visit(tab, field)
+                    editor = await by_id('inav-editor-' + tab.lower()).bounding_box()
+                    body = await by_id(field).bounding_box()
+                    assert body['width'] >= editor['width'] - 96, (tab, width, body, editor)
+                    assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (tab, width)
+                    measured[tab] = round(body['width'])
+                editor_widths.append({'window': width, **measured})
+            await page.set_viewport_size({'width': 1440, 'height': 900})
+            # These three pages reuse the existing routes on both flight controller families.
+            writes = {0x100a, 11, 39, 0x1002, 35, 250}
+            async def choose(field, value):
+                await by_id(field).click()
+                await by_id(f'{field}-option-{value}').click()
+
+            async def save(section, expected):
+                mark = len(bridge.commands)
+                stem = 'inav-editor-' + section
+                await by_id(stem + '-bar-save').click()
+                await by_id(stem + '-message').get_by_text('حُفظت القيم', exact=False).wait_for()
+                actual = [v for v in bridge.commands[mark:] if v in writes]
+                assert actual == [*expected, 250], (section, actual)
+                return actual
+
+            async def cancel(section, first):
+                stem = 'inav-editor-' + section
+                await by_id(stem + '-bar-discard').click()
+                await by_id(stem + '-message').get_by_text('أُلغي التعديل المحلي.').wait_for()
+                assert not (set(bridge.commands[first:]) & writes)
+
+            await visit('GPS', 'inav-gps-statistics')
+            await by_id('gps-open-ports').click()
+            await by_id('inav-port-select').wait_for()
+            await choose('inav-port-select', 2)
+            mark = len(bridge.commands)
+            await choose('inav-port-baud-1', 7)
+            await by_id('ports-open-gps').click()
+            await by_id('web-alert-button-0').click()
+            assert '57600' in await by_id('inav-port-baud-1').inner_text()
+            await by_id('ports-open-gps').click()
+            await by_id('web-alert-button-1').click()
+            await by_id('inav-gps-statistics').wait_for()
+            await by_id('gps-open-ports').click()
+            await by_id('inav-port-select').wait_for()
+            await choose('inav-port-select', 2)
+            assert '115200' in await by_id('inav-port-baud-1').inner_text()
+            assert not (set(bridge.commands[mark:]) & writes)
+            await visit('CONFIGURATIONS', 'inav-general-name')
+            original_name = await by_id('inav-general-name').input_value()
+            original_angle = await by_id('inav-general-angle-1').input_value()
+            original_offset = await by_id('inav-general-offset').input_value()
+            mark = len(bridge.commands)
+            await by_id('inav-general-name').fill('تجربة')
+            await cancel('configurations', mark)
+            assert await by_id('inav-general-name').input_value() == original_name
+            await by_id('inav-general-name').fill('تجربة')
+            await by_id('inav-general-angle-1').fill('-12.3')
+            await by_id('inav-general-offset').fill('90')
+            general_writes = await save('configurations', [11, 39, 0x1002])
+            await visit('NAVIGATION', 'inav-nav-mode')
+            await visit('PORTS', 'inav-port-select')
+            await choose('inav-port-select', 2)
+            mark = len(bridge.commands)
+            await choose('inav-port-baud-1', 7)
+            await cancel('ports', mark)
+            assert '115200' in await by_id('inav-port-baud-1').inner_text()
+            await choose('inav-port-baud-1', 7)
+            await choose('inav-port-add', 1)
+            port_writes = await save('ports', [0x100a])
+            await visit('MODES', 'inav-mode-add')
+            mark = len(bridge.commands)
+            await choose('inav-mode-add', 1)  # ANGLE, explicitly chosen.
+            await cancel('modes', mark)
+            assert await by_id('inav-mode-slot-0').count() == 0
+            await choose('inav-mode-add', 1)
+            await choose('inav-mode-aux-0', 2)
+            mode_writes = await save('modes', [35])
+            first = len(bridge.commands)
+            await asyncio.sleep(1.6)
+            assert set(bridge.commands[first:]) == {113}, bridge.commands[first:]
+            await visit('NAVIGATION', 'inav-nav-mode')
+            first = len(bridge.commands)
+            await asyncio.sleep(1.6)
+            assert set(bridge.commands[first:]) == {121}, bridge.commands[first:]
+            await visit('SETUP', 'family-disconnect')
+            await disconnect('family-disconnect')
+            restart_inav()
+            await connect()
+            await visit('CONFIGURATIONS', 'inav-general-name')
+            assert await by_id('inav-general-name').input_value() == 'تجربة'
+            assert await by_id('inav-general-angle-1').input_value() == '-12.3'
+            assert await by_id('inav-general-offset').input_value() == '90'
+            await by_id('inav-general-name').fill(original_name)
+            await by_id('inav-general-angle-1').fill(original_angle)
+            await by_id('inav-general-offset').fill(original_offset)
+            await save('configurations', [11, 39, 0x1002])
+            await visit('PORTS', 'inav-port-select')
+            await choose('inav-port-select', 2)
+            assert '57600' in await by_id('inav-port-baud-1').inner_text()
+            await by_id('inav-port-remove-1').click()
+            await choose('inav-port-baud-1', 8)
+            await save('ports', [0x100a])
+            await visit('MODES', 'inav-mode-slot-0')
+            assert 'AUX 3' in await by_id('inav-mode-aux-0').inner_text()
+            await by_id('inav-mode-remove-0').click()
+            await save('modes', [35])
+            # Lose the real EEPROM ACK. The FC finishes the write and the UI must
+            # distinguish that unknown outcome from either success or rejection.
+            await visit('CONFIGURATIONS', 'inav-general-name')
+            await by_id('inav-general-name').fill('ACK test')
+            bridge.drop_ack = 250
+            first = len(bridge.commands)
+            await by_id('inav-editor-configurations-bar-save').click()
+            await by_id('inav-editor-configurations-message').get_by_text('فُقد الرد', exact=False).wait_for()
+            assert bridge.dropped == [250] and bridge.commands[first:].count(250) == 1
+            await visit('PORTS', 'inav-editor-ports-review')
+            assert await by_id('inav-editor-ports-bar-save').count() == 0
+            if await by_id('inav-port-select').count():
+                assert await by_id('inav-port-select').is_disabled()
+            assert not (set(bridge.commands[first + bridge.commands[first:].index(250) + 1:]) & writes)
+            await visit('SETUP', 'family-disconnect')
+            await disconnect('family-disconnect')
+            restart_inav()
+            await connect()
+            await visit('CONFIGURATIONS', 'inav-general-name')
+            assert await by_id('inav-general-name').input_value() == 'ACK test'
+            await by_id('inav-editor-configurations-confirm-current').wait_for()
+            await by_id('inav-general-name').fill(original_name)
+            await save('configurations', [11])
+            await visit('SETUP', 'family-disconnect')
             await disconnect('family-disconnect')
             bridge.future_api = True
             await connect()
@@ -214,7 +398,7 @@ async def verify(args, url):
                               'betaflight_tab_widths': [1280, 3440], 'cli_exclusive_guard': True,
                               'alternating_connections': 20,
                               'viewport_sizes': sizes, 'measured_widths': widths, 'p95_ms_all_transitions': sorted(timings)[int(len(timings)*.95)],
-                              'betaflight_tabs': 17, 'inav_tabs': 4, 'unknown_api_tabs': 1, 'page_errors': errors}))
+                              'betaflight_tabs': 17, 'inav_tabs': 7, 'editor_writes': [general_writes, port_writes, mode_writes], 'editor_field_widths': editor_widths, 'cold_restarts': 2, 'lost_eeprom_ack': bridge.dropped, 'unknown_api_tabs': 1, 'page_errors': errors}))
         finally:
             await bridge.close()
             await browser.close()
@@ -239,21 +423,31 @@ def main():
         for port in (5761, args.inav_port, args.inav_port + 1):
             with socket.socket() as probe:
                 probe.bind(('127.0.0.1', port))
+        running = {}
+        def start(name, binary, options, folder):
+            process = subprocess.Popen([str(binary.resolve()), *options], cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stack.callback(process.wait, 5)
+            stack.callback(process.kill)
+            running[name] = (process, binary, options, folder)
+
+        def restart_inav():
+            process, binary, options, folder = running['inav']
+            process.kill()
+            process.wait(5)
+            start('inav', binary, options, folder)
+
         for name, binary, options in [('inav', args.inav, [f'--tcpbaseport={args.inav_port}']),
                                       ('betaflight', args.betaflight, [])]:
             folder = Path(temp) / name
             folder.mkdir()
             if name == 'inav':
                 options.append(f'--path={folder / "eeprom.bin"}')
-            process = subprocess.Popen([str(binary.resolve()), *options], cwd=folder,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            stack.callback(process.wait, 5)
-            stack.callback(process.kill)
+            start(name, binary, options, folder)
         handler = partial(QuietHandler, directory=str(args.dist.resolve()))
         server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/'))
+        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/', restart_inav))
 
 
 if __name__ == '__main__':

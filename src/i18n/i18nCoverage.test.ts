@@ -28,6 +28,7 @@
  * counterpart is `scripts/scan-production-bundle.js`.
  */
 
+import {PORT_FUNCTION_BITS} from '../core/firmware-adapters/inavConfiguration';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 
@@ -562,6 +563,10 @@ const ENUMERATED_FAMILIES: readonly {
   readonly prefix: string;
   readonly members: readonly string[];
 }[] = [
+  {prefix: 'inavEditor.baud', members: ['0', '1', '2', '3']},
+  {prefix: 'inavEditor.axis', members: ['0', '1', '2']},
+  {prefix: 'inavEditor.dst', members: ['0', '1', '2']},
+  {prefix: 'inavEditor.fn', members: PORT_FUNCTION_BITS.map(String)},
   {prefix: 'ledStripScreen.function', members: LED_BASE_FUNCTION_IDS},
   {prefix: 'ledStripScreen.functionHelp', members: LED_BASE_FUNCTION_IDS},
   {prefix: 'ledStripScreen.overlay', members: LED_OVERLAY_IDS},

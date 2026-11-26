@@ -762,7 +762,10 @@ export default function GpsScreen({
         </View>
 
         {!configurationAvailable && <View style={styles.card} testID="inav-gps-statistics">
-          <Text style={styles.cardTitle}>{t('inavWorkspace.statistics')}</Text>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>{t('inavWorkspace.statistics')}</Text>
+            <Button label={t('gpsSystem.openPorts')} onPress={onOpenPorts} variant="secondary" size="sm" icon="cable" testID="gps-open-ports" />
+          </View>
           {!stats ? <Text style={styles.cardBody}>{t(statsState.status === 'STALE' ? 'gpsSystem.stale' : statsState.status === 'ERROR' ? 'inavWorkspace.readError' : 'inavWorkspace.waiting')}</Text> :
             <View style={styles.metricGrid}>
               <Metric label={t('inavWorkspace.packets')} value={String(stats.packetCount)} />
