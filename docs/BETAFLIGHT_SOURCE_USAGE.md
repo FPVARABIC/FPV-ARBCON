@@ -1,10 +1,10 @@
 # Betaflight source usage
 
 Betaflight (firmware and Configurator) is this project's **functional and
-informational reference**. Its source is read to learn what a flight
-controller actually does on the wire; it is never used as a visual
-template, and no CSS, layout, colour, icon set, branding or English
-wording is taken from it.
+informational reference**. This inventory covers previously transcribed protocol and configuration data.
+The current web integration plan also adopts Betaflight's interaction and layout
+patterns with the Arabic product palette. New assets and code imports need their
+own provenance entries. See [the integration plan](INTEGRATION_PLAN_AR.md).
 
 This file records the places where something from a Betaflight source is
 reused **directly** rather than reimplemented, so that the obligations

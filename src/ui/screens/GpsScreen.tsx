@@ -34,6 +34,7 @@ import {
   GPS_DETAIL_HOME_POLL_ID,
   GPS_DETAIL_RAW_POLL_ID,
   GPS_DETAIL_SATELLITES_POLL_ID,
+  GPS_DETAIL_STATISTICS_POLL_ID,
   acquireGpsDetailTelemetry,
   gpsConfigurationController,
   type GpsBlockReason,
@@ -44,6 +45,8 @@ import {
   useMspOwnershipState,
   useTelemetryValue,
 } from '../../platforms/react-native/protocol';
+import type {WorkspaceProfile} from '../../core/protocol/msp/identification/workspaceProfile';
+import type {decodeInavGpsStatistics} from '../../core/protocol/msp/decoding/decodeInavTelemetry';
 import { openMapLocation } from '../../platforms/mapLink';
 import {isOwnedByDifferentConfigurationSession} from '../../core/state/configurationSessionOwnership';
 import {colors, noticeSurface, radii, spacing, typography, useContentEnvelope} from '../theme';
@@ -68,6 +71,7 @@ export interface GpsControllerPort {
 }
 
 export interface GpsScreenProps {
+  readonly profile?: WorkspaceProfile;
   readonly sessionKey?: SetupUiSessionKey;
   readonly active: boolean;
   readonly onOpenPorts: () => void;
@@ -259,8 +263,10 @@ export default function GpsScreen({
   onOpenPorts,
   onDirtyChange,
   controller = gpsConfigurationController,
+  profile = 'betaflight',
 }: GpsScreenProps): React.JSX.Element {
   const { t } = useTranslation();
+  const configurationAvailable = profile === 'betaflight';
   // Desktop tiers get the wider workspace envelope; narrower tiers keep
   // the 1180px reading cap. See useContentEnvelope.ts.
   const { maxWidth: contentMaxWidth } = useContentEnvelope(true);
@@ -300,7 +306,7 @@ export default function GpsScreen({
   }, [active, identification.status, ownership, sessionKey]);
 
   useEffect(() => {
-    if (!active || sessionKey === undefined || ownership !== 'ACTIVE') return;
+    if (!configurationAvailable || !active || sessionKey === undefined || ownership !== 'ACTIVE') return;
     if (
       identification.status === 'IDLE' ||
       identification.status === 'RUNNING'
@@ -342,6 +348,7 @@ export default function GpsScreen({
   }, [
     active,
     controller,
+    configurationAvailable,
     identification.status,
     ownership,
     reloadToken,
@@ -356,13 +363,18 @@ export default function GpsScreen({
   const homeTelemetry = useTelemetryValue<MspCompGps>(
     sessionId,
     GPS_DETAIL_HOME_POLL_ID,
-    active,
+    active && configurationAvailable,
   );
   const satellitesTelemetry = useTelemetryValue<MspGpsSatelliteInfo>(
     sessionId,
     GPS_DETAIL_SATELLITES_POLL_ID,
-    active,
+    active && configurationAvailable,
   );
+  const statsState = useTelemetryValue<ReturnType<typeof decodeInavGpsStatistics>>(
+    sessionId, GPS_DETAIL_STATISTICS_POLL_ID, active && !configurationAvailable,
+  );
+  const stats = statsState.status === 'FRESH' ? statsState.value : undefined;
+  const messageRate = stats && stats.messageIntervalMs > 0 ? 1000 / stats.messageIntervalMs : undefined;
   const raw = valueOf(rawTelemetry);
   const home = valueOf(homeTelemetry);
   const satellites = valueOf(satellitesTelemetry);
@@ -381,7 +393,7 @@ export default function GpsScreen({
    * one, with «فتح الموقع في تطبيق الخرائط» still enabled - one press away
    * from sending someone to where the aircraft used to be.
    */
-  const positionIsLive = rawTelemetry.status === 'FRESH' && raw?.hasFix === true;
+  const positionIsLive = rawTelemetry.status === 'FRESH' && raw?.hasFix === true && !raw.coordinatesIncomplete && (configurationAvailable || raw.fixFlagRaw === 2);
   const homeIsLive = homeTelemetry.status === 'FRESH' && home !== undefined;
   const ports = snapshot === undefined ? [] : assignedGpsPorts(snapshot);
   const originalDraft = useMemo(
@@ -430,6 +442,7 @@ export default function GpsScreen({
 
   const handleSave = useCallback(() => {
     if (
+      !configurationAvailable ||
       sessionKey === undefined ||
       snapshot === undefined ||
       draft === undefined ||
@@ -450,6 +463,7 @@ export default function GpsScreen({
           } catch (error) {
             outcome = { kind: 'FAILED', error };
           }
+          if (!mountedRef.current) return;
           setSaveOutcome(outcome);
           if (
             outcome.kind === 'SAVED_VERIFIED' &&
@@ -467,7 +481,7 @@ export default function GpsScreen({
         },
       },
     ]);
-  }, [saveBlockedBySession, controller, dirty, draft, invalid.length, sessionKey, snapshot, t]);
+  }, [configurationAvailable, saveBlockedBySession, controller, dirty, draft, invalid.length, sessionKey, snapshot, t]);
 
   const reloadNow = useCallback(() => {
     setSaveOutcome(undefined);
@@ -486,7 +500,7 @@ export default function GpsScreen({
     // application is the one failure on this screen that sends a person
     // to the wrong place, so the handler re-checks rather than trusting
     // the disabled prop.
-    if (rawTelemetry.status !== 'FRESH' || raw?.hasFix !== true) return;
+    if (!positionIsLive || !raw) return;
     // Platform seam, not a behaviour change: Android still opens the same
     // `geo:` intent URI it always did, while the browser build resolves
     // mapLink.web.ts and opens OpenStreetMap over HTTPS - nothing in a
@@ -495,7 +509,7 @@ export default function GpsScreen({
       latitudeDegrees: raw.latitudeDegrees,
       longitudeDegrees: raw.longitudeDegrees,
     });
-  }, [raw, rawTelemetry.status]);
+  }, [positionIsLive, raw]);
 
   const loadMessage =
     loadOutcome?.kind === 'REJECTED'
@@ -513,7 +527,7 @@ export default function GpsScreen({
         <View style={styles.hero}>
           <Text style={styles.eyebrow}>{t('gpsSystem.eyebrow')}</Text>
           <Text style={styles.title}>{t('gpsSystem.title')}</Text>
-          <Text style={styles.subtitle}>{t('gpsSystem.subtitle')}</Text>
+          <Text style={styles.subtitle}>{t(configurationAvailable ? 'gpsSystem.subtitle' : 'inavWorkspace.gpsSubtitle')}</Text>
           <View style={styles.statusRow}>
             <View
               style={[
@@ -530,16 +544,16 @@ export default function GpsScreen({
             <View
               style={[
                 styles.statusPill,
-                raw?.hasFix === true && styles.statusGood,
+                rawTelemetry.status === 'FRESH' && raw?.hasFix === true && styles.statusGood,
               ]}
             >
               <Text style={styles.statusText}>
-                {raw?.hasFix === true
-                  ? t('gpsSystem.fix')
-                  : t('gpsSystem.noFix')}
+                {configurationAvailable ? t(raw?.hasFix ? 'gpsSystem.fix' : 'gpsSystem.noFix') : rawTelemetry.status !== 'FRESH' ? t(rawTelemetry.status === 'STALE' ? 'gpsSystem.stale' : 'gpsSystem.waiting')
+                  : !raw?.hasFix ? t('gpsSystem.noFix')
+                  : t(raw.fixFlagRaw === 2 ? 'inavWorkspace.fix3d' : 'inavWorkspace.fix2d')}
               </Text>
             </View>
-            <View
+            {configurationAvailable && <View
               style={[
                 styles.statusPill,
                 configurationRead && draft?.enabled === true && styles.statusGood,
@@ -552,11 +566,11 @@ export default function GpsScreen({
                     ? t('gpsSystem.featureOn')
                     : t('gpsSystem.featureOff')}
               </Text>
-            </View>
+            </View>}
           </View>
         </View>
 
-        <View
+        {configurationAvailable && <View
           style={[
             styles.card,
             configurationRead && ports.length === 0 && styles.warningCard,
@@ -598,7 +612,7 @@ export default function GpsScreen({
               testID="gps-open-ports"
             />
           </View>
-        </View>
+        </View>}
 
         <View style={[styles.twoColumn, !wide && styles.oneColumn]}>
           <View style={[styles.card, styles.columnCard]}>
@@ -612,7 +626,7 @@ export default function GpsScreen({
               />
               <Metric
                 label={t('gpsSystem.altitude')}
-                value={raw === undefined ? '—' : String(raw.altitudeMeters)}
+                value={raw === undefined || (!configurationAvailable && !positionIsLive) ? '—' : String(raw.altitudeMeters)}
                 unit="m"
               />
               <Metric
@@ -639,14 +653,15 @@ export default function GpsScreen({
                   because this is the one metric on the screen where
                   LOWER is better. */}
               <Metric
-                label="دقة تحديد الموقع"
+                label={configurationAvailable ? "دقة تحديد الموقع" : t('inavWorkspace.hdop')}
                 value={
-                  raw?.pdopHundredths === undefined
+                  !configurationAvailable ? (!raw?.hasFix || raw.hdopHundredths === undefined ? '—' : (raw.hdopHundredths / 100).toFixed(2)) : raw?.pdopHundredths === undefined
                     ? '—'
                     : `${(raw.pdopHundredths / 100).toFixed(2)} · ${GPS_QUALITY_TEXT[classifyGpsPositionQuality(raw.pdopHundredths)]}`
                 }
                 testID="gps-position-quality"
               />
+              {configurationAvailable && <>
               <Metric
                 label={t('gpsSystem.homeDistance')}
                 value={
@@ -661,6 +676,7 @@ export default function GpsScreen({
                 }
                 unit="°"
               />
+              </>}
               <Metric
                 label={t('gpsSystem.dataState')}
                 value={
@@ -678,7 +694,7 @@ export default function GpsScreen({
             <Text style={styles.cardEyebrow}>
               {t('gpsSystem.positionEyebrow')}
             </Text>
-            <Text style={styles.cardTitle}>{t('gpsSystem.positionTitle')}</Text>
+            <Text style={styles.cardTitle}>{t(configurationAvailable ? 'gpsSystem.positionTitle' : 'inavWorkspace.coordinates')}</Text>
             <View style={styles.positionPanel}>
               {/* NO DATUM, NO ARROW.
                   This used to rotate by `home?.directionToHomeDegrees ?? 0`,
@@ -688,7 +704,7 @@ export default function GpsScreen({
                   renders only when the flight controller has actually
                   reported a direction; otherwise the hint below says the
                   reading has not arrived, which is the truth. */}
-              {!homeIsLive ? (
+              {configurationAvailable && (!homeIsLive ? (
                 <View style={styles.homeArrowAbsent} testID="gps-home-arrow-absent">
                   <Icon name="navigation" size={30} color={colors.textMuted} />
                 </View>
@@ -708,7 +724,7 @@ export default function GpsScreen({
                       RTL-mirrored alias. */}
                   <Icon name="navigation" size={30} color={colors.accentStrong} />
                 </View>
-              )}
+              ))}
               <Text style={styles.positionHint} testID="gps-position-hint">
                 {positionIsLive
                   ? t('gpsSystem.positionReady')
@@ -745,7 +761,19 @@ export default function GpsScreen({
           </View>
         </View>
 
-        <View style={styles.card} testID="gps-satellite-panel">
+        {!configurationAvailable && <View style={styles.card} testID="inav-gps-statistics">
+          <Text style={styles.cardTitle}>{t('inavWorkspace.statistics')}</Text>
+          {!stats ? <Text style={styles.cardBody}>{t(statsState.status === 'STALE' ? 'gpsSystem.stale' : statsState.status === 'ERROR' ? 'inavWorkspace.readError' : 'inavWorkspace.waiting')}</Text> :
+            <View style={styles.metricGrid}>
+              <Metric label={t('inavWorkspace.packets')} value={String(stats.packetCount)} />
+              <Metric label={t('inavWorkspace.errors')} value={String(stats.errors)} />
+              <Metric label={t('inavWorkspace.timeouts')} value={String(stats.timeouts)} />
+              <Metric label={t('inavWorkspace.rate')} value={messageRate === undefined ? '—' : messageRate.toFixed(1)} unit="Hz" />
+              <Metric label={t('inavWorkspace.eph')} value={positionIsLive ? (stats.horizontalErrorCm / 100).toFixed(2) : '—'} unit="m" />
+              <Metric label={t('inavWorkspace.epv')} value={positionIsLive ? (stats.verticalErrorCm / 100).toFixed(2) : '—'} unit="m" />
+            </View>}
+        </View>}
+        {configurationAvailable && <View style={styles.card} testID="gps-satellite-panel">
           <Text style={styles.cardEyebrow}>{t('gpsSystem.signalEyebrow')}</Text>
           <Text style={styles.cardTitle}>{t('gpsSystem.signalTitle')}</Text>
           <Text style={styles.cardBody}>{t('gpsSystem.signalDetail')}</Text>
@@ -801,9 +829,9 @@ export default function GpsScreen({
               ))}
             </View>
           )}
-        </View>
+        </View>}
 
-        <View style={styles.card} testID="gps-configuration-panel">
+        {configurationAvailable && <View style={styles.card} testID="gps-configuration-panel">
           <Text style={styles.cardEyebrow}>{t('gpsSystem.configEyebrow')}</Text>
           <Text style={styles.cardTitle}>{t('gpsSystem.configTitle')}</Text>
           <Text style={styles.cardBody}>{t('gpsSystem.configDetail')}</Text>
@@ -976,14 +1004,14 @@ export default function GpsScreen({
               </View>
             </>
           ) : null}
-        </View>
+        </View>}
       </ScrollView>
       {/* Betaflight keeps the GPS save action in a fixed bottom toolbar.
           This screen contains live telemetry before the configuration card,
           so its in-page action can otherwise be several viewports away.
           Keep the real transaction visible whenever a real draft exists. */}
       <StickyActionBar
-        visible={dirty}
+        visible={configurationAvailable && dirty}
         summary={t('gpsSystem.pendingChanges')}
         saveLabel={t('gpsSystem.save')}
         discardLabel={t('gpsSystem.reset')}
@@ -1019,7 +1047,6 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
   content: {
     width: '100%',
-    maxWidth: 1180,
     alignSelf: 'center',
     padding: spacing.md,
     paddingBottom: spacing.xxl,

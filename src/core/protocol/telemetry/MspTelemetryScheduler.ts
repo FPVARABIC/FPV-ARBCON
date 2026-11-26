@@ -941,6 +941,7 @@ class MspTelemetrySchedulerImpl implements MspTelemetryScheduler {
     const payload = poll.definition.requestPayload ?? EMPTY_PAYLOAD;
     Promise.resolve(this.requester.request(poll.definition.command, payload, REQUEST_OPTIONS))
       .then((frame: MspFrame) => {
+        if (this.polls.get(poll.definition.id) !== poll) return;
         const value = poll.definition.decode(frame.payload);
         const updatedAtMs = this.clock.now();
         poll.lastOutcome = {type: 'success', value, updatedAtMs};
@@ -958,6 +959,7 @@ class MspTelemetrySchedulerImpl implements MspTelemetryScheduler {
         this.consecutiveLinkFailures = 0;
       })
       .catch((error: unknown) => {
+        if (this.polls.get(poll.definition.id) !== poll) return;
         poll.lastOutcome = {type: 'error', error};
         poll.cachedValue = {status: 'ERROR', error, updatedAtMs: poll.lastSuccessAtMs};
         poll.errorCount += 1;
@@ -982,6 +984,8 @@ class MspTelemetrySchedulerImpl implements MspTelemetryScheduler {
           this.idleWaiters = [];
           waiters.forEach(resolve => resolve());
         }
+        // Always drain the in-flight slot above, even if the screen released the poll.
+        if (this.polls.get(poll.definition.id) !== poll) return;
         // A settle always replaced cachedValue (FRESH or ERROR), so this
         // always notifies - the pre-P1 behaviour for this path exactly.
         this.dirty = true;

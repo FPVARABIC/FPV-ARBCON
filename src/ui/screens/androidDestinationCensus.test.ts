@@ -42,7 +42,9 @@
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-import {MAIN_TABS, isTabSelectable, type MainTabKey} from '../../navigation/tabs';
+import {WORKSPACE_TABS, isTabSelectable, type MainTabKey} from '../../navigation/tabs';
+// Cover shared routes once and include destinations specific to either firmware.
+const MAIN_TABS = [...new Set(Object.values(WORKSPACE_TABS).flat())];
 import arabic from '../../i18n/locales/ar.json';
 
 const REPO_ROOT = join(__dirname, '..', '..', '..');
@@ -145,6 +147,11 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
   OSD: {by: 'INTERACTION_CENSUS', as: 'OSD'},
   VTX: {by: 'INTERACTION_CENSUS', as: 'VTX'},
   LED: {by: 'INTERACTION_CENSUS', as: 'LED'},
+  NAVIGATION: {
+    by: 'DEDICATED_TESTS',
+    files: ['src/core/protocol/msp/decoding/decodeInavTelemetry.test.ts', 'src/platforms/react-native/protocol/gpsDetailTelemetry.test.ts'],
+    why: 'The INAV navigation report is read-only. Its payload and its visible-screen polling lifetime are both verified.',
+  },
   SENSORS: {by: 'INTERACTION_CENSUS', as: 'Sensors'},
   BLACKBOX: {by: 'INTERACTION_CENSUS', as: 'Blackbox'},
   PRESETS: {by: 'INTERACTION_CENSUS', as: 'Presets'},

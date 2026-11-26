@@ -1344,3 +1344,34 @@ describe('consecutive link failures', () => {
     expect(scheduler.getConsecutiveLinkFailureCount()).toBe(2);
   });
 });
+
+describe('a panel releases and reacquires the same poll during a request', () => {
+  it.each(['timeout', 'success'])('ignores the retired %s and frees the shared request slot', async outcome => {
+    const clock = new FakeClock(0);
+    const requester = createFakeRequester();
+    const scheduler = createMspTelemetryScheduler(requester, {clock, singleFlight: true});
+    const oldDecode = jest.fn(() => -1);
+    const unregister = scheduler.registerPoll({...definition('gps', 106, 100, 500), decode: oldDecode});
+    scheduler.tick();
+    unregister();
+    scheduler.registerPoll(definition('gps', 106, 100, 500));
+    const listener = jest.fn();
+    const unsubscribe = scheduler.subscribe(listener);
+    scheduler.tick();
+    expect(requester.callCount).toBe(1);
+    // Registration of the replacement can notify on tick, before the old reply.
+    listener.mockClear();
+    if (outcome === 'timeout') requester.rejectNext(new MspClientError('MSP_TIMEOUT'));
+    else requester.resolveNext(makeFrame(106, Uint8Array.of(7)));
+    await scheduler.waitUntilIdle();
+    expect(oldDecode).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+    expect(scheduler.getConsecutiveLinkFailureCount()).toBe(0);
+    expect(scheduler.getValue('gps').status).toBe('WAITING');
+    scheduler.tick();
+    requester.resolveNext(makeFrame(106, Uint8Array.of(8)));
+    await scheduler.waitUntilIdle();
+    expect(scheduler.getValue('gps')).toMatchObject({status: 'FRESH', value: 8});
+    unsubscribe();
+  });
+});

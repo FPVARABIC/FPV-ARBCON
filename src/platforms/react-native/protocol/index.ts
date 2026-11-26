@@ -275,6 +275,7 @@ export type {
 export {
   acquireGpsDetailTelemetry,
   GPS_DETAIL_RAW_POLL_ID,
+  GPS_DETAIL_STATISTICS_POLL_ID,
   GPS_DETAIL_HOME_POLL_ID,
   GPS_DETAIL_SATELLITES_POLL_ID,
 } from './gpsDetailTelemetry';

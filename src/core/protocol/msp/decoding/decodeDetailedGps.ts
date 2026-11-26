@@ -3,6 +3,8 @@ import { MspPayloadReader } from './MspPayloadReader';
 /** Full GPS-tab-only decode. The compact Setup decoder intentionally stays coordinate-free. */
 export interface MspDetailedGps {
   readonly hasFix: boolean;
+  /** A short frame can report fix type without carrying both coordinates. */
+  readonly coordinatesIncomplete?: true;
   readonly fixFlagRaw: number;
   readonly satelliteCount: number;
   readonly latitudeDegrees: number;
@@ -10,7 +12,9 @@ export interface MspDetailedGps {
   readonly altitudeMeters: number;
   readonly groundSpeedCentimetersPerSecond: number;
   readonly groundCourseDecidegrees: number;
-  /** Hundredths, when emitted by API >= 1.44. */
+  /** INAV horizontal dilution of precision, in hundredths. */
+  readonly hdopHundredths?: number;
+  /** Betaflight positional dilution of precision, in hundredths. */
   readonly pdopHundredths?: number;
 }
 
@@ -34,6 +38,7 @@ export function decodeDetailedGps(payload: Uint8Array): MspDetailedGps {
     reader.remaining() >= 2 ? reader.readU16LE() : undefined;
   return Object.freeze({
     hasFix: fixFlagRaw !== 0,
+    ...(payload.length < 10 || Math.abs(latitudeDegrees) > 90 || Math.abs(longitudeDegrees) > 180 ? {coordinatesIncomplete: true as const} : {}),
     fixFlagRaw,
     satelliteCount,
     latitudeDegrees,

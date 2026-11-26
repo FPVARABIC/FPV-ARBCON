@@ -5,13 +5,30 @@ import type {MspApiVersion} from '../decoding/decodeApiVersion';
 import {decodeApiVersion} from '../decoding/decodeApiVersion';
 import {decodeBoardInfo} from '../decoding/decodeBoardInfo';
 import {decodeFcVariant} from '../decoding/decodeFcVariant';
-import {MspPayloadReadError} from '../decoding/MspPayloadReader';
+import {MspPayloadReadError, MspPayloadReader} from '../decoding/MspPayloadReader';
 import {checkMspCompatibility} from './mspCompatibility';
+import {workspaceProfile, type WorkspaceProfile} from './workspaceProfile';
 import {deriveFcFamily, UNKNOWN_BOARD} from './mspIdentificationTypes';
 import {resolveCatalogTarget} from './flightControllerNaming';
 import type {ConnectionTrace} from './connectionTrace';
 import {toHex} from './connectionTrace';
 import type {FlightControllerIdentity, MspFcVariant} from './mspIdentificationTypes';
+
+function decodeFamilyBoard(payload: Uint8Array, profile: WorkspaceProfile) {
+  if (profile === 'betaflight') return decodeBoardInfo(payload);
+  // INAV and other MSP families share the four-byte identifier and revision only.
+  const reader = new MspPayloadReader(payload, {lenient: true});
+  const board = {...UNKNOWN_BOARD, boardIdentifier: reader.readFixedAscii(4), hardwareRevision: reader.readU16LE()};
+  if (profile === 'inav-2.5') {
+    const osd = reader.readU8();
+    const communicationCapabilities = reader.readU8();
+    board.targetName = reader.readLengthPrefixedString();
+    if (!reader.truncated()) board.inav = {osd, communicationCapabilities};
+  }
+  board.truncated = reader.truncated();
+  board.trailingBytes = reader.readBytes(reader.remaining());
+  return board;
+}
 
 /**
  * Structural contract this service depends on - deliberately NOT a new
@@ -234,7 +251,7 @@ export class MspIdentificationService {
       // recognized: the exact bytes, before anything interpreted them.
       this.trace?.fact('boardInfoLength', boardInfoFrame.payload.length);
       this.trace?.fact('boardInfoHex', toHex(boardInfoFrame.payload));
-      const board = decodeOrThrow(MSP_BOARD_INFO, () => decodeBoardInfo(boardInfoFrame.payload));
+      const board = decodeOrThrow(MSP_BOARD_INFO, () => decodeFamilyBoard(boardInfoFrame.payload, workspaceProfile({firmware, apiVersion})));
       this.trace?.reached('BOARD_INFO_PARSED', board.truncated ? 'decoded, response was short' : 'decoded');
       this.trace?.fact('boardIdentifier', board.boardIdentifier);
       this.trace?.fact('targetName', board.targetName);

@@ -221,3 +221,16 @@ describe('MspIdentificationService - unrecognized/extra data handling', () => {
     expect(identity.board.trailingBytes).toEqual(Uint8Array.from([0x11, 0x22, 0x33]));
   });
 });
+
+describe('INAV board identity', () => {
+  it('accepts a complete INAV 9.1 SITL record without manufacturing Betaflight capabilities', async () => {
+    const requester = makeHappyPathRequester();
+    requester.scriptResponse(MSP_API_VERSION, Uint8Array.of(0, 2, 5));
+    requester.scriptResponse(MSP_FC_VARIANT, Uint8Array.from(ascii('INAV')));
+    requester.scriptResponse(MSP_BOARD_INFO, Uint8Array.of(83, 73, 84, 76, 0, 0, 2, 0, 4, 83, 73, 84, 76));
+    const {board} = await new MspIdentificationService(requester).identify();
+    expect(board).toMatchObject({boardIdentifier: 'SITL', targetName: 'SITL', truncated: false,
+      boardType: 0, targetCapabilities: 0, inav: {osd: 2, communicationCapabilities: 0}});
+    expect(board.signature.length).toBe(0);
+  });
+});

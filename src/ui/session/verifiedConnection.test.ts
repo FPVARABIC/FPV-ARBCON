@@ -1,3 +1,4 @@
+import {workspaceRouteMatchesSession} from './verifiedConnection';
 /**
  * WHAT COUNTS AS "THERE IS A FLIGHT CONTROLLER", exhaustively.
  *
@@ -129,4 +130,11 @@ describe('a reboot we asked for is not a disconnection', () => {
       sessionKey: KEY,
     });
   });
+});
+
+it('matches the physical generation as well as the session id before keeping a workspace', () => {
+  const key = {sessionId:'usb', generation:7};
+  expect(workspaceRouteMatchesSession({name:'Setup',params:{sessionKey:key}}, key)).toBe(true);
+  expect(workspaceRouteMatchesSession({name:'Setup',params:{sessionKey:{...key,generation:6}}}, key)).toBe(false);
+  expect(workspaceRouteMatchesSession({name:'Setup'}, key)).toBe(false);
 });

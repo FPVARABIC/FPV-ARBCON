@@ -11,6 +11,7 @@ export type MainTabKey =
   | 'MOTORS'
   | 'PORTS'
   | 'GPS'
+  | 'NAVIGATION'
   | 'CONFIGURATIONS'
   | 'RECEIVER'
   | 'PID'
@@ -168,10 +169,19 @@ export const MAIN_TABS: readonly MainTabDefinition[] = Object.freeze([
   }),
 ]);
 
+const navigationTab: MainTabDefinition = {key: 'NAVIGATION', labelKey: 'inavWorkspace.navigation', implemented: true};
+const completedTabs = MAIN_TABS.filter(tab => tab.implemented);
+export const WORKSPACE_TABS = {
+  betaflight: completedTabs,
+  'inav-2.5': [...completedTabs.filter(tab => tab.key === 'SETUP' || tab.key === 'GPS'), navigationTab, ...completedTabs.filter(tab => tab.key === 'SENSORS')],
+  identity: completedTabs.filter(tab => tab.key === 'SETUP'),
+} as const;
+
 /** The tab a freshly-connected session lands on. */
 export const INITIAL_MAIN_TAB: MainTabKey = 'SETUP';
 
 export function findTab(key: MainTabKey): MainTabDefinition {
+  if (key === navigationTab.key) return navigationTab;
   const found = MAIN_TABS.find(tab => tab.key === key);
   if (found === undefined) {
     // Unreachable while MainTabKey and MAIN_TABS agree, which the type

@@ -33,6 +33,7 @@ import {
   useRebootReconnect,
   useVerifiedFcConnection,
 } from './src/ui/session';
+import {workspaceRouteMatchesSession} from './src/ui/session/verifiedConnection';
 import type { RootStackParamList } from './src/navigation/types';
 import { colors } from './src/ui/theme';
 
@@ -119,8 +120,7 @@ function App(): React.JSX.Element {
     if (!workspaceUnlocked || sessionKey === undefined) return;
     const navigator = navigationRef.current;
     if (navigator === null || !navigator.isReady()) return;
-    const current = navigator.getCurrentRoute()?.name;
-    if (current === 'Setup') return;
+    if (workspaceRouteMatchesSession(navigator.getCurrentRoute(), sessionKey)) return;
     navigator.reset({
       index: 1,
       routes: [{ name: 'Start' }, { name: 'Setup', params: { sessionKey } }],

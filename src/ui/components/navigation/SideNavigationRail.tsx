@@ -26,11 +26,11 @@ import { useTranslation } from 'react-i18next';
 import {PROSE_MEASURE, colors, radii, spacing, typography} from '../../theme';
 import { Icon } from '../../icons';
 import { MIN_TOUCH_TARGET, readInteraction } from '../controls/interaction';
-import { MAIN_TABS, type MainTabKey } from '../../../navigation/tabs';
+import { WORKSPACE_TABS, type MainTabDefinition, type MainTabKey } from '../../../navigation/tabs';
 import { TAB_ICONS } from './tabIcons';
 import { useActiveItemReveal } from './activeItemReveal';
 
-const VISIBLE_TABS = MAIN_TABS.filter(tab => tab.implemented);
+
 
 /** Wide enough for the longest Arabic destination label at 100% text
  * scale without wrapping, and narrow enough to leave the workspace the
@@ -38,6 +38,7 @@ const VISIBLE_TABS = MAIN_TABS.filter(tab => tab.implemented);
 export const SIDE_RAIL_WIDTH = 208;
 
 export interface SideNavigationRailProps {
+  readonly tabs?: readonly MainTabDefinition[];
   readonly activeTab: MainTabKey;
   readonly onSelectTab: (tab: MainTabKey) => void;
   /** Optional connection/identity strip shown above the destinations. */
@@ -46,6 +47,7 @@ export interface SideNavigationRailProps {
 
 export default function SideNavigationRail({
   activeTab,
+  tabs = WORKSPACE_TABS.betaflight,
   onSelectTab,
   header,
 }: SideNavigationRailProps): React.JSX.Element {
@@ -85,7 +87,7 @@ export default function SideNavigationRail({
         onContentSizeChange={reveal.onContentSizeChange}
         testID="main-side-rail-scroll"
       >
-        {VISIBLE_TABS.map(tab => {
+        {tabs.map(tab => {
           const isActive = tab.key === activeTab;
           return (
             <Pressable

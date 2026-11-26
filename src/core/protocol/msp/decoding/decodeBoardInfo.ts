@@ -10,6 +10,7 @@ export interface MspBoardInfo {
   /** Raw 4-character ASCII board identifier. */
   boardIdentifier: string;
   hardwareRevision: number;
+  inav?: {readonly osd: number; readonly communicationCapabilities: number};
   /** msp.c's own comment: 0 = FC, 2 = FC with MAX7456 OSD. Kept as a raw
    * number this pass, per explicit scope decision - see decodeBoardInfo's
    * class-level doc comment below. */

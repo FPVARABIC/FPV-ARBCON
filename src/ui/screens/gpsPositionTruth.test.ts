@@ -108,12 +108,12 @@ describe('a stale position is never presented as a live one', () => {
     expect(EXECUTABLE).toContain('disabled={!positionIsLive}');
     // And the handler refuses independently of the prop.
     expect(EXECUTABLE).toContain(
-      "if (rawTelemetry.status !== 'FRESH' || raw?.hasFix !== true) return;",
+      "if (!positionIsLive || !raw) return;",
     );
   });
 
   it('withholds the home bearing on a stale reading', () => {
-    expect(EXECUTABLE).toContain('{!homeIsLive ? (');
+    expect(EXECUTABLE).toContain('{configurationAvailable && (!homeIsLive ? (');
   });
 
   it('says which of the three states it is in', () => {
@@ -134,7 +134,7 @@ describe('the map action is real, and stays real', () => {
     expect(EXECUTABLE).toContain('disabled={!positionIsLive}');
     // The handler re-checks rather than trusting the disabled prop.
     expect(EXECUTABLE).toContain(
-      "if (rawTelemetry.status !== 'FRESH' || raw?.hasFix !== true) return;",
+      "if (!positionIsLive || !raw) return;",
     );
   });
 

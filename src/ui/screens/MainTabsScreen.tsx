@@ -69,9 +69,12 @@ import PresetsScreen from './PresetsScreen';
 import CliScreen from './CliScreen';
 import {
   INITIAL_MAIN_TAB,
-  isTabSelectable,
+  WORKSPACE_TABS,
   type MainTabKey,
 } from '../../navigation/tabs';
+import {useVerifiedWorkspaceIdentity} from '../session/useVerifiedWorkspaceIdentity';
+import {workspaceProfile, type WorkspaceProfile} from '../../core/protocol/msp/identification/workspaceProfile';
+import {FamilyOverview, InavSensors, InavNavigation} from './InavWorkspace';
 import type { RootStackParamList } from '../../navigation/types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Setup'>;
@@ -137,6 +140,17 @@ const TabPanel = React.memo(function TabPanelContent({
 });
 
 export default function MainTabsScreen(props: Props): React.JSX.Element {
+  const key = props.route.params?.sessionKey;
+  const id = key?.sessionId ?? '';
+  const identity = useVerifiedWorkspaceIdentity(key);
+  if (!identity) return <View style={styles.content} />;
+  const profile = workspaceProfile(identity);
+  return <WorkspaceTabs key={JSON.stringify([id, key?.generation, profile])} {...props} profile={profile} />;
+}
+
+function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.Element {
+  const {profile} = props;
+  const tabs = WORKSPACE_TABS[profile];
   /**
    * DESKTOP GETS A RAIL, NOT A PHONE BAR. Exactly one navigation surface
    * is rendered for a given width, and switching between them changes
@@ -385,7 +399,7 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
         awaitingMotorStop ||
         rawCliBusy ||
         next === activeTab ||
-        !isTabSelectable(next)
+        !tabs.some(tab => tab.key === next)
       ) {
         if (rawCliBusy) {
           Alert.alert(
@@ -425,6 +439,7 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
     [
       activeTab,
       awaitingMotorStop,
+      tabs,
       performTabSwitch,
       rawCliBusy,
       requestMotorStopForDeparture,
@@ -499,8 +514,9 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
       sessionKey,
       onOpenPorts: () => selectTab('PORTS'),
       onDirtyChange: reportGpsDirty,
+      profile,
     }),
-    [reportGpsDirty, selectTab, sessionKey],
+    [profile, reportGpsDirty, selectTab, sessionKey],
   );
   const configurationsProps = useMemo(
     () => ({
@@ -615,6 +631,7 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
     >
       {useSideRail ? (
         <SideNavigationRail
+          tabs={tabs}
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
         />
@@ -624,7 +641,7 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
           <TabPanel
             tabKey="SETUP"
             active={activeTab === 'SETUP'}
-            Screen={SetupScreen as never}
+            Screen={(profile === 'betaflight' ? SetupScreen : FamilyOverview) as never}
             screenProps={setupProps}
           />
         ) : null}
@@ -652,6 +669,9 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
             screenProps={gpsProps}
           />
         ) : null}
+        {mountedTabs.includes('NAVIGATION') && (
+          <TabPanel tabKey="NAVIGATION" active={activeTab === 'NAVIGATION'} Screen={InavNavigation as never} screenProps={sensorsProps} />
+        )}
         {mountedTabs.includes('CONFIGURATIONS') ? (
           <TabPanel
             tabKey="CONFIGURATIONS"
@@ -728,7 +748,7 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
           <TabPanel
             tabKey="SENSORS"
             active={activeTab === 'SENSORS'}
-            Screen={SensorsScreen as never}
+            Screen={(profile === 'inav-2.5' ? InavSensors : SensorsScreen) as never}
             screenProps={sensorsProps}
           />
         ) : null}
@@ -765,7 +785,7 @@ export default function MainTabsScreen(props: Props): React.JSX.Element {
         </View>
       ) : null}
       {useSideRail ? null : (
-        <BottomTabBar activeTab={activeTab} onSelectTab={handleSelectTab} />
+        <BottomTabBar tabs={tabs} activeTab={activeTab} onSelectTab={handleSelectTab} />
       )}
     </View>
   );

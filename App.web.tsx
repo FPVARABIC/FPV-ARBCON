@@ -70,6 +70,7 @@ import {
   useRebootReconnect,
   useVerifiedFcConnection,
 } from './src/ui/session';
+import {workspaceRouteMatchesSession} from './src/ui/session/verifiedConnection';
 import type {RootStackParamList} from './src/navigation/types';
 import {WebAlertHost, installWebAlert} from './src/platforms/web/webAlert';
 import {WebCompatibilityNotice} from './src/platforms/web/WebCompatibilityNotice';
@@ -178,7 +179,7 @@ function App(): React.JSX.Element {
     if (!workspaceUnlocked || sessionKey === undefined) return;
     const navigator = navigationRef.current;
     if (navigator === null || !navigator.isReady()) return;
-    if (navigator.getCurrentRoute()?.name === 'Setup') return;
+    if (workspaceRouteMatchesSession(navigator.getCurrentRoute(), sessionKey)) return;
     navigator.reset({
       index: 1,
       routes: [{name: 'Start'}, {name: 'Setup', params: {sessionKey}}],

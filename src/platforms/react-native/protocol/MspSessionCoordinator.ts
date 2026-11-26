@@ -59,6 +59,7 @@
  * longer exists.
  */
 
+import {workspaceProfile} from '../../../core/protocol/msp/identification/workspaceProfile';
 import {
   MspClient,
   MspClientError,
@@ -826,7 +827,7 @@ export class MspSessionCoordinator {
       // scheduler, and this poll dies with it.
       if (
         identification.status === 'SUCCEEDED' &&
-        identification.identity.firmware.knownFamily === 'BETAFLIGHT' &&
+        workspaceProfile(identification.identity) === 'betaflight' &&
         current.telemetryScheduler !== undefined
       ) {
         const batteryUnregister = current.telemetryScheduler.registerPoll<MspBatteryState>({

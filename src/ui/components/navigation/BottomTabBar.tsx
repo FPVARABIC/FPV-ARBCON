@@ -26,19 +26,21 @@ import { useTranslation } from 'react-i18next';
 import {colors, radii, spacing, typography} from '../../theme';
 import { Icon } from '../../icons';
 import { MIN_TOUCH_TARGET, readInteraction } from '../controls/interaction';
-import { MAIN_TABS, type MainTabKey } from '../../../navigation/tabs';
+import { WORKSPACE_TABS, type MainTabDefinition, type MainTabKey } from '../../../navigation/tabs';
 import { TAB_ICONS } from './tabIcons';
 import { useActiveItemReveal } from './activeItemReveal';
 
-const VISIBLE_TABS = MAIN_TABS.filter(tab => tab.implemented);
+
 
 export interface BottomTabBarProps {
+  readonly tabs?: readonly MainTabDefinition[];
   readonly activeTab: MainTabKey;
   readonly onSelectTab: (tab: MainTabKey) => void;
 }
 
 export default function BottomTabBar({
   activeTab,
+  tabs = WORKSPACE_TABS.betaflight,
   onSelectTab,
 }: BottomTabBarProps): React.JSX.Element {
   const { t } = useTranslation();
@@ -60,7 +62,7 @@ export default function BottomTabBar({
         onContentSizeChange={reveal.onContentSizeChange}
         testID="main-tab-bar-scroll"
       >
-        {VISIBLE_TABS.map(tab => {
+        {tabs.map(tab => {
           const isActive = tab.key === activeTab;
           return (
             <Pressable

@@ -96,3 +96,13 @@ export function configurationWorkspaceUnlocked(
 ): boolean {
   return connection.kind === 'CONNECTED';
 }
+
+
+export function workspaceRouteMatchesSession(
+  route: {readonly name: string; readonly params?: object} | undefined,
+  key: SetupUiSessionKey,
+): boolean {
+  if (route?.name !== 'Setup') return false;
+  const current = (route.params as {sessionKey?: SetupUiSessionKey} | undefined)?.sessionKey;
+  return current?.sessionId === key.sessionId && current.generation === key.generation;
+}
