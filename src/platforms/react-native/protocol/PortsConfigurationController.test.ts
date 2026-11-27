@@ -311,7 +311,7 @@ describe('PortsConfigurationController', () => {
     ];
     enqueueSnapshot(h.client);
     h.client.enqueue(MSP_BOXIDS, { payload: Uint8Array.from([0]) });
-    h.client.enqueue(MSP_STATUS_EX, { payload: statusPayload(false) });
+    h.client.enqueue(MSP_STATUS_EX, ...Array.from({length: 4}, () => ({payload: statusPayload(false)})));
     h.client.enqueue(MSP2_COMMON_SET_SERIAL_CONFIG, { payload: EMPTY });
     h.client.enqueue(MSP_SET_FEATURE_CONFIG, { payload: EMPTY });
     h.client.enqueue(MSP_EEPROM_WRITE, { payload: EMPTY });
@@ -349,7 +349,7 @@ describe('PortsConfigurationController', () => {
     ];
     enqueueSnapshot(h.client);
     h.client.enqueue(MSP_BOXIDS, { payload: Uint8Array.from([0]) });
-    h.client.enqueue(MSP_STATUS_EX, { payload: statusPayload(false) });
+    h.client.enqueue(MSP_STATUS_EX, ...Array.from({length: 4}, () => ({payload: statusPayload(false)})));
     h.client.enqueue(MSP2_COMMON_SET_SERIAL_CONFIG, {
       reject: { code: 'MSP_TIMEOUT' },
     });
@@ -381,7 +381,7 @@ describe('PortsConfigurationController', () => {
     ];
     enqueueSnapshot(h.client);
     h.client.enqueue(MSP_BOXIDS, { payload: Uint8Array.from([0]) });
-    h.client.enqueue(MSP_STATUS_EX, { payload: statusPayload(false) });
+    h.client.enqueue(MSP_STATUS_EX, ...Array.from({length: 4}, () => ({payload: statusPayload(false)})));
     h.client.enqueue(MSP2_COMMON_SET_SERIAL_CONFIG, { payload: EMPTY });
     h.client.enqueue(MSP_SET_FEATURE_CONFIG, {
       reject: { code: 'MSP_TIMEOUT' },
@@ -433,7 +433,7 @@ describe('PortsConfigurationController', () => {
     ];
     enqueueSnapshot(h.client, future);
     h.client.enqueue(MSP_BOXIDS, { payload: Uint8Array.from([0]) });
-    h.client.enqueue(MSP_STATUS_EX, { payload: statusPayload(false) });
+    h.client.enqueue(MSP_STATUS_EX, ...Array.from({length: 4}, () => ({payload: statusPayload(false)})));
     h.client.enqueue(MSP2_COMMON_SET_SERIAL_CONFIG, { payload: EMPTY });
     h.client.enqueue(MSP_SET_FEATURE_CONFIG, { payload: EMPTY });
     h.client.enqueue(MSP_EEPROM_WRITE, { payload: EMPTY });
@@ -444,5 +444,33 @@ describe('PortsConfigurationController', () => {
       call => call.command === MSP2_COMMON_SET_SERIAL_CONFIG,
     );
     expect(write?.payload).toEqual(encodeSerialPorts(desired));
+  });
+});
+
+describe('Ports write qualification', () => {
+  it.each([49, 99, 254])('keeps API 1.%d readable and refuses a direct save', async minor => {
+    const h = harness();
+    h.state.identification = identification('BTFL', minor);
+    const base = await loadOriginal(h);
+    expect(base.ports.length).toBe(2);
+    const edit = base.ports.map((port, i) => i === 1 ? {...port, mspBaudIndex: 4} : port);
+    const result = await h.controller.save(key, base, edit);
+    expect(result.kind).toBe('REJECTED');
+    expect(h.client.calls.filter(({command}) =>
+      [MSP2_COMMON_SET_SERIAL_CONFIG, MSP_SET_FEATURE_CONFIG, MSP_EEPROM_WRITE, MSP_REBOOT].includes(command),
+    )).toHaveLength(0);
+  });
+
+  it('refuses a non-uniform raw port table before any writes on a qualified API', async () => {
+    const h = harness();
+    const base = await loadOriginal(h);
+    h.client.enqueue(MSP2_COMMON_SERIAL_CONFIG, {payload: Uint8Array.from([...encodeSerialPorts(base.ports), 77])});
+    h.client.enqueue(MSP_FEATURE_CONFIG, {payload: featurePayload()});
+    const edit = base.ports.map((port, i) => i === 1 ? {...port, mspBaudIndex: 4} : port);
+    const result = await h.controller.save(key, base, edit);
+    expect(result).toEqual({kind: 'REJECTED', reason: 'WRITE_CONTRACT_UNVERIFIED'});
+    expect(h.client.calls.filter(({command}) =>
+      [MSP2_COMMON_SET_SERIAL_CONFIG, MSP_SET_FEATURE_CONFIG, MSP_EEPROM_WRITE, MSP_REBOOT].includes(command),
+    )).toHaveLength(0);
   });
 });

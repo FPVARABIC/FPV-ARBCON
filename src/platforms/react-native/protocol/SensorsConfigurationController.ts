@@ -869,7 +869,7 @@ export class SensorsConfigurationController {
       return {kind: 'NO_CHANGES', snapshot: observed};
     }
 
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) {
       return {kind: 'REJECTED', reason: captured.reason};
     }
@@ -1279,7 +1279,7 @@ export class SensorsConfigurationController {
     signal: {cancelled: boolean},
     onProgress?: (progress: SensorsCalibrationProgress) => void,
   ): Promise<SensorsCalibrationOutcome> {
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) {
       return {kind: 'REJECTED', reason: captured.reason};
     }
@@ -1705,7 +1705,7 @@ export class SensorsConfigurationController {
     readonly equal: (a: TOwned, b: TOwned) => boolean;
   }): Promise<SensorsSaveOutcome<TOwned>> {
     const {key} = spec;
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) {
       return {kind: 'REJECTED', reason: captured.reason};
     }
@@ -1890,6 +1890,7 @@ export class SensorsConfigurationController {
 
   private capture(
     key: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | {client: MspClient; scheduler: MspTelemetryScheduler; epoch: number}
     | {reason: SensorsBlockReason} {
@@ -1905,7 +1906,7 @@ export class SensorsConfigurationController {
     ) {
       return {reason: 'IDENTIFYING'};
     }
-    if (!isSupportedConfigurationApi(identification)) {
+    if (!isSupportedConfigurationApi(identification, intent)) {
       return {reason: 'UNSUPPORTED_FIRMWARE'};
     }
     const client = this.coordinator.getActiveMspClient(key.sessionId);

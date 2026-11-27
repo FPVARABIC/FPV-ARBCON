@@ -196,7 +196,7 @@ export class ModesConfigurationController {
     if (!isOwnedByConfigurationSession(original, key)) return {kind: 'REJECTED', reason: 'SESSION_CHANGED'};
     if (modesDraftsEqual(createModesConfigurationDraft(original), draft)) return {kind: 'NO_CHANGES', snapshot: original};
     if (validateModesDraft(draft, original).length > 0) return {kind: 'REJECTED', reason: 'INVALID_CONFIGURATION'};
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
     const {client, scheduler, epoch} = captured;
     let interlock;
@@ -287,13 +287,13 @@ export class ModesConfigurationController {
     ledger.acknowledge(stage);
   }
 
-  private capture(key: SetupUiSessionKey): {client: ModesClient; scheduler: MspTelemetryScheduler; epoch: number} | {reason: ModesBlockReason} {
+  private capture(key: SetupUiSessionKey, intent: 'READ' | 'WRITE' = 'READ'): {client: ModesClient; scheduler: MspTelemetryScheduler; epoch: number} | {reason: ModesBlockReason} {
     if (this.appStateOwner.getPhase() !== 'ACTIVE') return {reason: 'APP_BACKGROUNDED'};
     if (this.isMotorTestActive(key.sessionId)) return {reason: 'MOTOR_TEST_ACTIVE'};
     const identification = this.coordinator.getIdentificationState(key.sessionId);
     if (identification.status === 'IDLE' || identification.status === 'RUNNING') return {reason: 'IDENTIFYING'};
     if (
-      !isSupportedConfigurationApi(identification)
+      !isSupportedConfigurationApi(identification, intent)
     ) return {reason: 'UNSUPPORTED_FIRMWARE'};
     const client = this.coordinator.getActiveMspClient(key.sessionId);
     const scheduler = this.coordinator.getTelemetryScheduler(key.sessionId);

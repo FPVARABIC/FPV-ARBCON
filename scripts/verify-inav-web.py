@@ -625,19 +625,156 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+async def verify_repair_regressions(args, url, restart_inav):
+    """Drive two reported production failures; the simulator keeps its EEPROM across restarts."""
+    results = {}
+    mutations = {11, 35, 39, 0x1002, 0x100a, 250}
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(executable_path=args.chromium,
+                                           args=['--no-sandbox', '--disable-dev-shm-usage'])
+        for case in ('F1', 'F6'):
+            page = await browser.new_page(viewport={'width': 1366, 'height': 768}, locale='ar')
+            bridge = PortBridge(page, args.inav_port)
+            by_id = page.get_by_test_id
+            evidence = {}
+            page_errors = []
+            page.on('pageerror', lambda error: page_errors.append(str(error)))
+            for name, method in [('openSerial', bridge.open), ('closeSerial', bridge.close),
+                                 ('sendSerial', bridge.send)]:
+                await page.expose_function(name, method)
+            await page.add_init_script(WEB_SERIAL)
+
+            async def connect():
+                await by_id('start-configure').click()
+                await by_id('main-tabs').wait_for()
+
+            async def reload_connected_page():
+                # The browser document disappears; the simulator and its RAM remain powered.
+                await page.reload(wait_until='domcontentloaded')
+                await bridge.close()
+                await connect()
+
+            async def visit(tab, target):
+                await by_id('main-rail-' + tab).click()
+                await by_id(target).wait_for()
+
+            async def focus_id():
+                return await page.evaluate("document.activeElement?.getAttribute('data-testid')")
+
+            def writes_since(first):
+                return [cmd for cmd in bridge.commands[first:] if cmd in mutations]
+
+            try:
+                await page.goto(url)
+                await connect()
+                await visit('CONFIGURATIONS', 'inav-general-name')
+                field = by_id('inav-general-name')
+                if case == 'F1':
+                    original = await field.input_value()
+                    changed = 'ReloadAudit' if original != 'ReloadAudit' else 'ReloadAudit2'
+                    start = len(bridge.commands)
+                    bridge.drop_ack = 11  # INAV processes SET_NAME; the reply is lost in transit.
+                    await field.fill(changed)
+                    await by_id('inav-editor-configurations-bar-save').click()
+                    await by_id('inav-editor-configurations-message').wait_for()
+                    await visit('MODES', 'inav-editor-modes-review')
+                    evidence['firstEditorMutations'] = writes_since(start)
+                    assert bridge.dropped == [11] and writes_since(start) == [11], evidence
+
+                    await reload_connected_page()
+                    mark = len(bridge.commands)
+                    await visit('MODES', 'inav-mode-add')
+                    review = await by_id('inav-editor-modes-review').is_visible()
+                    disabled = await by_id('inav-mode-add').is_disabled()
+                    if not review and not disabled:
+                        # Reproduce the old failure down to the actual flash, in private SITL only.
+                        await by_id('inav-mode-add').click()
+                        await by_id('inav-mode-add-option-1').click()
+                        await by_id('inav-editor-modes-bar-save').click()
+                        await by_id('inav-editor-modes-message').get_by_text('حُفظت القيم', exact=False).wait_for()
+                    evidence.update(reviewAfterReload=review, modesDisabled=disabled,
+                                    crossEditorMutations=writes_since(mark))
+                    await visit('SETUP', 'family-disconnect')
+                    await by_id('family-disconnect').click()
+                    await by_id('start-configure').wait_for()
+                    restart_inav()
+                    await connect()
+                    await visit('CONFIGURATIONS', 'inav-general-name')
+                    evidence.update(original=original, afterPowerCycle=await field.input_value())
+                    assert review and disabled and not evidence['crossEditorMutations'], evidence
+                    assert evidence['afterPowerCycle'] == original, evidence
+                    # Only a fresh snapshot in the originating editor can clear the durable guard.
+                    mark = len(bridge.commands)
+                    await by_id('inav-editor-configurations-confirm-current').click()
+                    await by_id('inav-editor-configurations-message').get_by_text('حُفظت القيم', exact=False).wait_for()
+                    evidence['explicitReviewMutations'] = writes_since(mark)
+                    assert evidence['explicitReviewMutations'] == [250], evidence
+                    await visit('MODES', 'inav-mode-add')
+                    assert await by_id('inav-mode-add').is_enabled()
+                    assert not await by_id('inav-editor-modes-review').is_visible()
+                else:
+                    mark = len(bridge.commands)
+                    await field.fill('مسودة')
+                    await by_id('main-rail-MIXER').click()
+                    await by_id('web-alert-button-0').wait_for()
+                    initial_focus = await focus_id()
+                    form = page.get_by_role('alertdialog', name='تغييرات غير محفوظة')
+                    safe_role = await form.get_by_role('button', name='العودة للحفظ').count()
+                    leave_role = await form.get_by_role('button', name='الانتقال دون حفظ').count()
+                    forward = []
+                    for _ in range(3):
+                        await page.keyboard.press('Tab')
+                        forward.append(await focus_id())
+                    await page.keyboard.type('X')
+                    backward = []
+                    for _ in range(3):
+                        await page.keyboard.press('Shift+Tab')
+                        backward.append(await focus_id())
+                    evidence.update(initialFocus=initial_focus, namedActions=[safe_role, leave_role],
+                                    forward=forward, backward=backward, background=await field.input_value())
+                    await page.keyboard.press('Escape')
+                    evidence.update(dialogClosed=not await by_id('web-alert-button-0').is_visible(),
+                                    returnFocus=await focus_id(), mutations=writes_since(mark))
+                    safe, leave = 'web-alert-button-0', 'web-alert-button-1'
+                    assert initial_focus == safe and [safe_role, leave_role] == [1, 1], evidence
+                    assert forward == [leave, safe, leave] and backward == [safe, leave, safe], evidence
+                    assert evidence['background'] == 'مسودة' and not evidence['mutations'], evidence
+                    assert evidence['dialogClosed'] and evidence['returnFocus'] == 'main-rail-MIXER', evidence
+                    assert await field.is_visible(), evidence
+                assert not page_errors, page_errors
+                results[case] = {'status': 'PASS', 'evidence': evidence}
+            except (AssertionError, BrowserTimeout) as error:
+                results[case] = {'status': 'FAIL', 'evidence': evidence,
+                                 'error': str(error), 'pageErrors': page_errors}
+            finally:
+                await bridge.close()
+                await page.close()
+        await browser.close()
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    if any(row['status'] != 'PASS' for row in results.values()):
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inav', required=True, type=Path, help='INAV 9.1.0 SITL executable')
-    parser.add_argument('--betaflight', required=True, type=Path, help='Betaflight 4.5.2 SITL executable')
+    parser.add_argument('--betaflight', type=Path, help='Betaflight 4.5.2 SITL executable')
     parser.add_argument('--betaflight-editors', type=Path, help='Optional stock Betaflight 2025.12.2 SITL for read/write checks on API 1.47')
     parser.add_argument('--chromium', help='Use this browser instead of the installed Playwright Chromium')
     parser.add_argument('--dist', type=Path, default=Path('dist-web'))
     parser.add_argument('--inav-port', type=int, default=15760)
+    parser.add_argument('--repair-regressions', action='store_true',
+                        help='Run the F1/F6 browser acceptance cases on INAV only')
     args = parser.parse_args()
+    if not args.repair_regressions and not args.betaflight:
+        parser.error('--betaflight is required for the complete simulator run')
     if not (args.dist / 'index.html').is_file():
         parser.error('Build the production web bundle first with npm run build:web')
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-        for port in (5761, args.inav_port, args.inav_port + 1):
+        ports = [args.inav_port, args.inav_port + 1]
+        if not args.repair_regressions:
+            ports.append(5761)
+        for port in ports:
             with socket.socket() as probe:
                 probe.bind(('127.0.0.1', port))
         running = {}
@@ -664,6 +801,8 @@ def main():
 
         for name, binary, options in [('inav', args.inav, [f'--tcpbaseport={args.inav_port}']),
                                       ('betaflight', args.betaflight, [])]:
+            if name == 'betaflight' and args.repair_regressions:
+                continue
             folder = Path(temp) / name
             folder.mkdir()
             if name == 'inav':
@@ -673,7 +812,11 @@ def main():
         server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/', restart_inav, switch_betaflight))
+        url = f'http://127.0.0.1:{server.server_port}/'
+        if args.repair_regressions:
+            asyncio.run(verify_repair_regressions(args, url, restart_inav))
+        else:
+            asyncio.run(verify(args, url, restart_inav, switch_betaflight))
 
 
 if __name__ == '__main__':

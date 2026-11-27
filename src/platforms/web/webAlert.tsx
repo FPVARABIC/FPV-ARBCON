@@ -36,7 +36,7 @@
  * EEPROM write.
  */
 
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Alert, Pressable, StyleSheet, Text, View} from 'react-native';
 import type {AlertButton} from 'react-native';
 
@@ -135,29 +135,68 @@ export function WebAlertHost(): React.JSX.Element | null {
     };
   }, []);
 
-  const activeId = current?.id;
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
-    if (activeId === undefined || typeof window === 'undefined') {
-      return;
-    }
+  useLayoutEffect(() => {
+    if (!current) return;
+    const dialog = dialogRef.current;
+    const opener = document.activeElement;
+    const actions = dialog?.querySelectorAll<HTMLElement>(
+      'button, [role="button"]',
+    );
+    const cancel = current.buttons.findIndex(button => button.style === 'cancel');
+    const acknowledge = current.buttons.findIndex(button =>
+      !button.onPress && button.style !== 'destructive',
+    );
+    const safe = cancel >= 0 ? cancel : acknowledge;
+
+    // The browser's modal top layer makes the rest of the document inert,
+    // including background form fields and assistive technology navigation.
+    dialog?.showModal();
+    // Without a known safe action, read the heading first. Enter must never
+    // authorize a write just because a confirmation opened under that key.
+    const heading = dialog?.querySelector<HTMLElement>('#web-alert-heading');
+    const initial = actions?.[safe] ?? heading;
+    initial?.focus({preventScroll: true});
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        // Android hardware-Back parity: close, invoke nothing.
-        dismiss(activeId);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        dismiss(current.id);
+      } else if (event.key === 'Tab' && actions?.length) {
+        const first = actions[0];
+        const last = actions[actions.length - 1];
+        const focused = document.activeElement;
+        if (event.shiftKey && (focused === first || focused === heading)) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && focused === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+      dialog?.close();
+      if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
+        opener.focus({preventScroll: true});
+      } else {
+        document
+          .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+          ?.focus({preventScroll: true});
+      }
     };
-  }, [activeId]);
+  }, [current]);
 
   const handlePress = useCallback((request: AlertRequest, button: AlertButton) => {
     // Dismiss FIRST. A handler that itself raises the next alert (the
     // save-then-confirm chains in PortsScreen and ConfigurationsScreen do
     // exactly this) must not have its new dialog removed by this one's
     // own cleanup running afterwards.
+    if (queue[0]?.id !== request.id) return;
     dismiss(request.id);
     button.onPress?.();
   }, []);
@@ -167,13 +206,25 @@ export function WebAlertHost(): React.JSX.Element | null {
   }
 
   return (
-    <View style={styles.backdrop} testID="web-alert-host">
-      <View style={styles.dialog} accessibilityRole="alert">
-        <Text style={styles.title} testID="web-alert-title">
-          {current.title}
-        </Text>
+    <dialog
+      ref={dialogRef}
+      className="fpv-alert"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="web-alert-heading"
+      aria-describedby={current.message ? 'web-alert-description' : undefined}
+      onCancel={event => {
+        event.preventDefault();
+        dismiss(current.id);
+      }}>
+      <View style={styles.dialog} testID="web-alert-host">
+        <div id="web-alert-heading" tabIndex={-1}>
+          <Text style={styles.title} testID="web-alert-title">
+            {current.title}
+          </Text>
+        </div>
         {current.message ? (
-          <Text style={styles.message} testID="web-alert-message">
+          <Text nativeID="web-alert-description" style={styles.message} testID="web-alert-message">
             {current.message}
           </Text>
         ) : null}
@@ -183,6 +234,8 @@ export function WebAlertHost(): React.JSX.Element | null {
               // The button list for one dialog is fixed for that dialog's
               // whole lifetime, so the index is a stable key here.
               key={index}
+              accessibilityRole="button"
+              accessibilityLabel={button.text ?? 'حسناً'}
               testID={`web-alert-button-${index}`}
               onPress={() => handlePress(current, button)}
               style={({pressed}) => [
@@ -203,24 +256,11 @@ export function WebAlertHost(): React.JSX.Element | null {
           ))}
         </View>
       </View>
-    </View>
+    </dialog>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(2, 11, 15, 0.72)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing.lg,
-    // Above the navigator and every screen-level overlay.
-    zIndex: 1000,
-  },
   dialog: {
     width: '100%',
     maxWidth: 460,

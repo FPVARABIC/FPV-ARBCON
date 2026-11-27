@@ -21,8 +21,8 @@ bytes are retained byte-for-byte so a newer target is not silently downgraded
 by editing a known field.
 
 The tab also reads the active serial receiver provider, build-option IDs, VTX
-table availability/completeness, and the complete feature mask. The current
-safe adapter is limited to the BTFL family with MSP API 1.46 or newer. Other
+table availability/completeness, and the complete feature mask. The reader accepts the BTFL family from MSP API 1.46. Writing requires a
+qualified version and field layout. Other
 firmware families are rejected before a Ports request because their function
 masks and sharing rules are not interchangeable.
 
@@ -34,13 +34,29 @@ Saving is one ordered operation:
    active motor test;
 2. acquire the shared configuration interlock and pause telemetry;
 3. re-read the serial table and feature mask and reject a stale editor base;
-4. read fresh BOXIDS and STATUS_EX evidence and prove DISARMED;
+4. obtain the BOXIDS mapping scoped to this session and MSP epoch;
 5. send the serial table once;
 6. send the derived full feature mask once when it changed, preserving every
    unrelated bit;
 7. persist with one EEPROM write;
 8. read both groups back and compare them;
-9. request one expected reboot.
+9. request one reboot when the safety check still passes.
+
+Each SET, EEPROM write, and reboot requires its own STATUS_EX observation
+of DISARMED. A proof expires 750 ms after its status request begins. Session,
+epoch, app state, exclusion, and age are checked again when the mutation
+leaves the MSP client queue. If the check stops a transaction after an
+acknowledged SET, the result identifies which RAM changes landed and which
+stage was withheld. A withheld reboot is reported separately from a reboot
+that was sent but did not return an acknowledgement.
+
+The firmware itself rejects EEPROM writes while armed on
+[Betaflight 4.5.2](https://github.com/betaflight/betaflight/blob/024f8e13d4e642eb6a380308685b9ea3aa3ef1a2/src/main/msp/msp.c#L3299-L3302)
+and [2025.12.2](https://github.com/betaflight/betaflight/blob/79065c96ba0bb5cdc675e67d7093e05dab8b330e/src/main/msp/msp.c#L3328-L3331).
+The serial-table and feature SET handlers in those revisions have no
+corresponding armed check. MSP cannot make the host's last observation
+atomic with a volatile SET. Physical qualification for that interval remains
+open.
 
 No ambiguous serial, feature, or EEPROM write is retried automatically. A lost
 reply is reported as unconfirmed and requires reconnecting and reading wire

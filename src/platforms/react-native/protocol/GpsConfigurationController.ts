@@ -1,3 +1,4 @@
+import {isSupportedConfigurationApi} from './betaflightApiSupport';
 import {
   MSP2_COMMON_SERIAL_CONFIG,
   MSP_EEPROM_WRITE,
@@ -302,7 +303,7 @@ export class GpsConfigurationController {
       homePointOnce: draft.homePointOnce,
       useGalileo: draft.useGalileo,
     });
-    const captured = this.capture(sessionKey);
+    const captured = this.capture(sessionKey, 'WRITE');
     if ('reason' in captured)
       return { kind: 'REJECTED', reason: captured.reason };
     const { client, scheduler, epoch, identity } = captured;
@@ -526,6 +527,7 @@ export class GpsConfigurationController {
 
   private capture(
     sessionKey: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | {
         client: GpsClient;
@@ -547,10 +549,7 @@ export class GpsConfigurationController {
     if (identification.status === 'IDLE' || identification.status === 'RUNNING')
       return { reason: 'IDENTIFYING' };
     if (
-      identification.status !== 'SUCCEEDED' ||
-      identification.identity.firmware.identifier !== 'BTFL' ||
-      identification.identity.apiVersion.apiVersionMajor !== 1 ||
-      identification.identity.apiVersion.apiVersionMinor < 46
+      !isSupportedConfigurationApi(identification, intent, 46)
     ) {
       return { reason: 'UNSUPPORTED_FIRMWARE' };
     }

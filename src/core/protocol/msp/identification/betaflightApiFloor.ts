@@ -1,21 +1,6 @@
-/**
- * THE ONE PLACE THAT DECIDES WHETHER A BOARD'S API IS ONE THIS APP
- * CONFIGURES - stated over a bare identity so BOTH layers can ask it.
- *
- * The platform layer's betaflightApiSupport.ts wraps this in a type guard
- * over MspIdentificationState and carries the payload-by-payload
- * justification for the floor. This module exists because core's own
- * setupDiagnostics.ts needs the same verdict and must not import from
- * platform - and because a second copy of the rule is exactly how the
- * eight-way drift this replaced started.
- *
- * WHY THE FLOOR IS 1.47 AND WHY THERE IS NO CEILING: see
- * betaflightApiSupport.ts. In short - 1.46 is a real contract difference
- * (MSP_STATUS_EX carries no numberOfRateProfiles before 1.47), while
- * everything above is handled by lenient reading plus verified-only
- * writing plus the readback comparison, not by a version whitelist.
+/** Minimum API used to read general Betaflight configuration and diagnostics.
+ * Mutating editors additionally qualify the exact version and field contract.
  */
-
 /** Betaflight's MSP major version. Anything else is a different protocol. */
 export const SUPPORTED_MSP_API_MAJOR = 1;
 
@@ -36,10 +21,10 @@ export interface BetaflightApiIdentity {
   readonly apiVersion: {readonly apiVersionMajor: number; readonly apiVersionMinor: number};
 }
 
-export function isSupportedConfigurationIdentity(identity: BetaflightApiIdentity): boolean {
+export function isSupportedConfigurationIdentity(identity: BetaflightApiIdentity, minimumMinor = MINIMUM_CONFIGURATION_API_MINOR): boolean {
   return (
     identity.firmware.identifier === SUPPORTED_FIRMWARE_IDENTIFIER &&
     identity.apiVersion.apiVersionMajor === SUPPORTED_MSP_API_MAJOR &&
-    identity.apiVersion.apiVersionMinor >= MINIMUM_CONFIGURATION_API_MINOR
+    Number.isInteger(identity.apiVersion.apiVersionMinor) && identity.apiVersion.apiVersionMinor >= minimumMinor
   );
 }

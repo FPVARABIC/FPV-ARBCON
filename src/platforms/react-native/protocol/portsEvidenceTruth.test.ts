@@ -277,7 +277,7 @@ function enqueueSavePreflight(
   });
   client.enqueue(MSP_FEATURE_CONFIG, { payload: featurePayload(featureMask) });
   client.enqueue(MSP_BOXIDS, { payload: Uint8Array.from([0]) });
-  client.enqueue(MSP_STATUS_EX, { payload: statusPayload(armed) });
+  client.enqueue(MSP_STATUS_EX, ...Array.from({length: 5}, () => ({payload: statusPayload(armed)})));
 }
 
 async function load(
@@ -808,7 +808,8 @@ describe('write-trace classification', () => {
     expect(count(MSP2_COMMON_SERIAL_CONFIG)).toBe(2);
     expect(count(MSP_FEATURE_CONFIG)).toBe(2);
     expect(count(MSP_BOXIDS)).toBe(1);
-    expect(count(MSP_STATUS_EX)).toBe(1);
+    // One fresh disarm proof each for SET_SERIAL, EEPROM, and reboot.
+    expect(count(MSP_STATUS_EX)).toBe(3);
     expect(count(MSP_RX_CONFIG)).toBe(1);
     expect(count(MSP_BUILD_INFO)).toBe(1);
     expect(count(MSP_VTX_CONFIG)).toBe(1);

@@ -1,37 +1,5 @@
-/**
- * WHICH FIRMWARE VERSIONS EACH CONFIGURATION SCREEN ACCEPTS, AS A MATRIX.
- *
- * THE DEFECT THIS CLOSES. Eight controllers carried their own inline
- * `apiVersionMinor !== 47`, so Betaflight 4.7 (API 1.48) turned Failsafe,
- * Power, OSD, PID, VTX, Modes, Configuration and FC Tools into
- * UNSUPPORTED_FIRMWARE while Ports, GPS and Receiver kept working. Half a
- * dead app is worse for an operator than a clean refusal, and nothing in
- * the suite noticed because every test constructed a 1.47 board.
- *
- * WHAT THIS FILE ASSERTS, and why it is a matrix rather than a single
- * case: the interesting behaviour is at the BOUNDARIES. 1.46 must still
- * be refused (a real contract difference - MSP_STATUS_EX carries no
- * numberOfRateProfiles before 1.47), 1.47 and 1.48 must both work, and
- * 1.49 stands in for "a version that did not exist when this was
- * written". That last one is the whole point: a future minor must not
- * need a code change to be readable, because the payload rule is
- * lenient reading plus verified-only writing, not a version whitelist.
- *
- * The payload-by-payload justification for 1.48 lives in
- * betaflightApiSupport.ts, checked against betaflight-configurator's
- * MSPHelper.js and the firmware's own msp.c.
- *
- * SCOPE, IN TWO PARTS. The first section probes ADMISSION on all eight
- * controllers - whether the screen opens at all. The second runs a REAL,
- * complete save at each version, because "the screen opens on 1.48" is
- * not the question that matters: a screen that opens and then writes a
- * payload the newer firmware reads differently would pass an admission
- * test and still misconfigure an aircraft. The save probe is on Failsafe
- * (with GPS Rescue) and Power because those carry the full fixture sets;
- * the payload-by-payload argument for the other six is in
- * betaflightApiSupport.ts, checked against MSPHelper.js and msp.c.
- */
-
+/** Admission and wire-facing saves have different contracts. Newer API minors
+ * may still be read. Only source-qualified versions may persist a change. */
 import type {MspRequestOptions} from '../../../core/protocol/mspClient';
 import type {MspFrame} from '../../../core/protocol/mspTypes';
 import type {MspTelemetryScheduler} from '../../../core/protocol/telemetry';
@@ -140,9 +108,7 @@ const CONTROLLERS = [
   ['VTX', (c: unknown) => new VtxConfigurationController({coordinator: c as never, ...OPTIONS})],
   ['Modes', (c: unknown) => new ModesConfigurationController({coordinator: c as never, ...OPTIONS})],
   ['Configuration', (c: unknown) => new GeneralConfigurationController({coordinator: c as never, ...OPTIONS})],
-  // Board Alignment shares the same floor. Its own suite runs a full
-  // save at 1.47/1.48/1.49; it is listed here so that a future change to
-  // the shared gate cannot silently leave it behind.
+  // The dedicated Board Alignment suite also exercises its write boundary.
   ['BoardAlignment', (c: unknown) => new BoardAlignmentController({coordinator: c as never, ...OPTIONS})],
 ] as const;
 
@@ -252,25 +218,6 @@ describe.each(CONTROLLERS)('%s admission across API versions', (_name, make) => 
  * PART TWO: DOES IT SAVE, OR DOES IT ONLY OPEN?
  * ==================================================================== */
 
-/**
- * A complete save - fresh read, DISARMED proof, write, EEPROM, readback -
- * run against a board reporting each API version in turn.
- *
- * This is the probe that answers the real question. Relaxing a version
- * gate makes screens OPEN on 1.48; it says nothing about whether the
- * bytes they then write are still correct there. If a 1.47-shaped payload
- * were wrong on 1.48, the readback comparison at the end of the save
- * would refuse to call it verified - so SAVED_VERIFIED at 1.48 and 1.49
- * is evidence about the payload, not just about the gate.
- *
- * What it does NOT prove: a real 1.48 board. The scripted board answers
- * with the 1.47-shaped payloads this app decodes, which is exactly the
- * forward-compatibility claim under test (tail additions are ignored on
- * read; short writes leave newer fields alone by the firmware's own
- * `sbufBytesRemaining` guards). A physical 4.7 board remains a Hardware
- * Verification item.
- */
-
 type Script = {payload: Uint8Array} | {reject: unknown};
 const EMPTY = new Uint8Array(0);
 
@@ -346,12 +293,12 @@ function enqueuePowerRead(client: ScriptedClient, capacity: number) {
   client.enqueue(MSP_CURRENT_METER_CONFIG, {payload: Uint8Array.from([1, 6, 20, 0, 100, 0, 0, 0])});
 }
 
-const SAVE_VERSIONS = [46, 47, 48, 49] as const;
+const SAVE_VERSIONS = [46, 47, 48, 49, 99, 254] as const;
 
 describe.each(SAVE_VERSIONS)('a complete Failsafe save on API 1.%s', minor => {
   const supported = minor >= MINIMUM_CONFIGURATION_API_MINOR;
 
-  it(supported ? 'writes, persists and verifies against a readback' : 'is refused before anything is written', async () => {
+  it(minor === 47 || minor === 48 ? 'writes, persists and verifies against a readback' : 'is refused before anything is written', async () => {
     const client = new ScriptedClient();
     const controller = new FailsafeConfigurationController({coordinator: scriptedCoordinator(client, minor) as never, ...OPTIONS});
     enqueueFailsafeRead(client, 15);
@@ -378,6 +325,11 @@ describe.each(SAVE_VERSIONS)('a complete Failsafe save on API 1.%s', minor => {
 
     const saved = await controller.save(key, loaded.snapshot, draft);
 
+    if (minor > 48) {
+      expect(saved).toMatchObject({kind: 'REJECTED'});
+      expect(client.calls.filter(command => [MSP_SET_GPS_RESCUE, MSP_SET_FAILSAFE_CONFIG, MSP_EEPROM_WRITE].includes(command))).toEqual([]);
+      return;
+    }
     expect(saved.kind).toBe('SAVED_VERIFIED');
     expect(client.calls).toContain(MSP_SET_GPS_RESCUE);
     expect(client.calls).toContain(MSP_EEPROM_WRITE);
@@ -387,9 +339,14 @@ describe.each(SAVE_VERSIONS)('a complete Failsafe save on API 1.%s', minor => {
 describe.each(SAVE_VERSIONS)('a complete Power save on API 1.%s', minor => {
   const supported = minor >= MINIMUM_CONFIGURATION_API_MINOR;
 
-  it(supported ? 'writes, persists and verifies against a readback' : 'is refused before anything is written', async () => {
+  it(minor === 47 || minor === 48 ? 'writes, persists and verifies against a readback' : 'is refused before anything is written', async () => {
     const client = new ScriptedClient();
     const controller = new PowerConfigurationController({coordinator: scriptedCoordinator(client, minor) as never, ...OPTIONS});
+    if (minor === 48) {
+      client.enqueue(MSP_STATUS_EX, ...Array.from({length: 8}, () => ({payload: profileStatus(0)})));
+    } else if (minor === 47) {
+      client.enqueue(MSP_STATUS_EX, {payload: DISARMED_STATUS}, {payload: DISARMED_STATUS});
+    }
     enqueuePowerRead(client, 1500);
     const loaded = await controller.load(key);
     if (!supported) {
@@ -407,7 +364,49 @@ describe.each(SAVE_VERSIONS)('a complete Power save on API 1.%s', minor => {
 
     const saved = await controller.save(key, loaded.snapshot, draft);
 
+    if (minor > 48) {
+      expect(saved).toMatchObject({kind: 'REJECTED'});
+      expect(client.calls.filter(command => [MSP_SET_BATTERY_CONFIG, MSP_EEPROM_WRITE].includes(command))).toEqual([]);
+      return;
+    }
     expect(saved.kind).toBe('SAVED_VERIFIED');
     expect(client.calls).toContain(MSP_EEPROM_WRITE);
   });
 });
+
+
+function profileStatus(active: number): Uint8Array {
+  return Uint8Array.from([...DISARMED_STATUS, 0, 0, 3, 3, active]);
+}
+
+it('refuses a same-size active battery profile switch before Power persistence on API 1.48', async () => {
+  const client = new ScriptedClient();
+  const controller = new PowerConfigurationController({coordinator: scriptedCoordinator(client, 48) as never, ...OPTIONS});
+  client.enqueue(MSP_STATUS_EX, ...[0, 0, 0, 0, 0, 1].map(active => ({payload: profileStatus(active)})));
+  enqueuePowerRead(client, 1500);
+  const loaded = await controller.load(key);
+  if (loaded.kind !== 'LOADED') throw Error(loaded.kind);
+  enqueuePowerRead(client, 1500);
+  client.enqueue(MSP_BOXIDS, {payload: Uint8Array.of(0)});
+  const saved = await controller.save(key, loaded.snapshot, {...createPowerConfigurationDraft(loaded.snapshot), capacityMah: 1800});
+  expect(saved).toMatchObject({kind: 'PARTIAL_UNPERSISTED'});
+  expect(client.calls.filter(command => command === MSP_SET_BATTERY_CONFIG)).toHaveLength(1);
+  expect(client.calls).not.toContain(MSP_EEPROM_WRITE);
+});
+
+it.each(['truncated battery', 'unknown voltage record', 'trailing current bytes'])(
+  'refuses a fresh %s field contract even on API 1.47', async problem => {
+    const client = new ScriptedClient();
+    const controller = new PowerConfigurationController({coordinator: scriptedCoordinator(client, 47) as never, ...OPTIONS});
+    enqueuePowerRead(client, 1500);
+    const loaded = await controller.load(key);
+    if (loaded.kind !== 'LOADED') throw Error(loaded.kind);
+    if (problem === 'truncated battery') client.enqueue(MSP_BATTERY_CONFIG, {payload: batteryConfig(1500).slice(0, 12)});
+    if (problem === 'unknown voltage record') client.enqueue(MSP_VOLTAGE_METER_CONFIG, {payload: Uint8Array.of(1, 5, 10, 99, 110, 10, 1)});
+    if (problem === 'trailing current bytes') client.enqueue(MSP_CURRENT_METER_CONFIG, {payload: Uint8Array.of(1, 6, 20, 0, 100, 0, 0, 0, 42)});
+    enqueuePowerRead(client, 1500);
+    const result = await controller.save(key, loaded.snapshot, {...createPowerConfigurationDraft(loaded.snapshot), capacityMah: 1800});
+    expect(result).toEqual({kind: 'REJECTED', reason: 'WRITE_CONTRACT_UNVERIFIED'});
+    expect(client.calls.filter(command => [MSP_SET_BATTERY_CONFIG, MSP_EEPROM_WRITE].includes(command))).toEqual([]);
+  },
+);

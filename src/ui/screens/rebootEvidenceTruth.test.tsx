@@ -222,7 +222,7 @@ function portsEdit(snapshot: SerialPortsSnapshot) {
  */
 async function portsRun(
   tag: string,
-  options: { reboot: 'ACK' | 'TIMEOUT'; breakReadback?: boolean },
+  options: { reboot: 'ACK' | 'TIMEOUT'; breakReadback?: boolean; expireSessionDuringReadback?: boolean },
 ) {
   const board = new VirtualFlightController({
     parameters: buildFactoryBoard(spec('LONG_RANGE')),
@@ -241,8 +241,8 @@ async function portsRun(
 
   /* The read-back is the SECOND serial-config read of the transaction:
      the first is the stale-base check before any write. */
-  const readbackFault = options.breakReadback
-    ? faultFromHere(board, MSP2_COMMON_SERIAL_CONFIG, 'TIMEOUT', 2)
+  const readbackFault = options.breakReadback || options.expireSessionDuringReadback
+    ? faultFromHere(board, MSP2_COMMON_SERIAL_CONFIG, options.expireSessionDuringReadback ? 'TIMEOUT' : 'REMOTE_ERROR', 2)
     : undefined;
   const rebootFault =
     options.reboot === 'TIMEOUT'
@@ -518,6 +518,15 @@ describe('Ports: persistence, readback and reboot acknowledgement are three fact
   /* Sequentially, not in parallel: react-test-renderer's `act` is
      global, so four concurrent renders interleave and unmount each
      other - which fails in a way that looks like a product defect. */
+  it('says the reboot was withheld if a readback timeout invalidated the session', async () => {
+    const {outcome, sent, text} = await portsRun('readback-session-lost', {reboot: 'ACK', expireSessionDuringReadback: true});
+    expect(sent).toContain(MSP_EEPROM_WRITE);
+    expect(sent).not.toContain(MSP_REBOOT);
+    expect(outcome).toMatchObject({kind: 'SAVED_UNVERIFIED', rebootWithheld: true});
+    expect(text).toContain('أوقف التطبيق إرسال أمر إعادة التشغيل');
+    expect(text).not.toContain(REBOOT_UNCONFIRMED);
+  });
+
   it('the four states are four different sentences', async () => {
     const a = await portsRun('m1', { reboot: 'ACK' });
     const b = await portsRun('m2', { reboot: 'TIMEOUT' });

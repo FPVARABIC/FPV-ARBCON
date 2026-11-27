@@ -315,7 +315,7 @@ export class GeneralConfigurationController {
     if (validateGeneralConfigurationDraft(original, draft).length > 0)
       return { kind: 'REJECTED', reason: 'INVALID_CONFIGURATION' };
     const writes = encodeChangedGeneralConfiguration(original, draft);
-    const captured = this.capture(sessionKey);
+    const captured = this.capture(sessionKey, 'WRITE');
     if ('reason' in captured)
       return { kind: 'REJECTED', reason: captured.reason };
     const { client, scheduler, epoch, identity } = captured;
@@ -609,6 +609,7 @@ export class GeneralConfigurationController {
 
   private capture(
     sessionKey: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | {
         client: GeneralConfigurationClient;
@@ -627,7 +628,7 @@ export class GeneralConfigurationController {
     if (identification.status === 'IDLE' || identification.status === 'RUNNING')
       return { reason: 'IDENTIFYING' };
     if (
-      !isSupportedConfigurationApi(identification)
+      !isSupportedConfigurationApi(identification, intent)
     )
       return { reason: 'UNSUPPORTED_FIRMWARE' };
     const currentKey = this.coordinator.getSessionKey(sessionKey.sessionId);

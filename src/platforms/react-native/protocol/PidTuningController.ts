@@ -1629,7 +1629,7 @@ export class PidTuningController {
       // reaches into it is not representable at all.
       return {kind: 'REJECTED', reason: 'INVALID_CONFIGURATION'};
     }
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
     const {client, scheduler, epoch, gyroSampleRateHz, contract} = captured;
     let interlock;

@@ -334,7 +334,7 @@ export class BoardAlignmentController {
     if (validateBoardAlignmentDraft(draft).length > 0) {
       return {kind: 'REJECTED', reason: 'INVALID_CONFIGURATION'};
     }
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
     const {client, scheduler, epoch} = captured;
     let interlock;
@@ -520,6 +520,7 @@ export class BoardAlignmentController {
 
   private capture(
     key: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | {client: BoardAlignmentClient; scheduler: MspTelemetryScheduler; epoch: number}
     | {reason: BoardAlignmentBlockReason} {
@@ -529,7 +530,7 @@ export class BoardAlignmentController {
     if (identification.status === 'IDLE' || identification.status === 'RUNNING') {
       return {reason: 'IDENTIFYING'};
     }
-    if (!isSupportedConfigurationApi(identification)) return {reason: 'UNSUPPORTED_FIRMWARE'};
+    if (!isSupportedConfigurationApi(identification, intent)) return {reason: 'UNSUPPORTED_FIRMWARE'};
     const client = this.coordinator.getActiveMspClient(key.sessionId);
     const scheduler = this.coordinator.getTelemetryScheduler(key.sessionId);
     if (

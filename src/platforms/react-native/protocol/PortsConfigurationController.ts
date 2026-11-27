@@ -1,3 +1,5 @@
+import {unknownSerialFunctionMask} from '../../../core/state/serialPortsModel';
+import {hasQualifiedConfigurationWriteApi, isSupportedConfigurationApi} from './betaflightApiSupport';
 import {
   MSP2_COMMON_SERIAL_CONFIG,
   MSP2_COMMON_SET_SERIAL_CONFIG,
@@ -7,7 +9,6 @@ import {
   MSP_REBOOT,
   MSP_RX_CONFIG,
   MSP_SET_FEATURE_CONFIG,
-  MSP_STATUS_EX,
   MSP_VTX_CONFIG,
   BoxIdsAcquisition,
   createMspOperationCoordinator,
@@ -15,7 +16,6 @@ import {
   decodeFeatureConfig,
   decodeSerialPorts,
   decodeSerialRxProvider,
-  decodeStatusExDiagnostics,
   decodeVtxTableStatus,
   encodeSerialPorts,
   MspOperationOutcomeUnknownError,
@@ -24,7 +24,7 @@ import {
   type MspSerialPortRecord,
   type MspTelemetryScheduler,
 } from '../../../core';
-import { deriveArmedState } from '../../../core/state/armingBlockers';
+import {readConfigurationDisarmGuard} from './configurationDisarmGuard';
 import {
   isOwnedByConfigurationSession,
   rememberConfigurationSession,
@@ -109,7 +109,8 @@ export type PortsBlockReason =
   | 'STALE_BASE'
   | 'INVALID_CONFIGURATION'
   /** The write depends on optional evidence that could not be obtained. */
-  | 'EVIDENCE_NOT_VERIFIED';
+  | 'EVIDENCE_NOT_VERIFIED'
+  | 'WRITE_CONTRACT_UNVERIFIED';
 
 export type PortsLoadOutcome =
   | { readonly kind: 'LOADED'; readonly snapshot: SerialPortsSnapshot }
@@ -123,10 +124,12 @@ export type PortsSaveOutcome =
       readonly kind: 'SAVED_VERIFIED';
       readonly snapshot: SerialPortsSnapshot;
       readonly rebootAcknowledged: boolean;
+      readonly rebootWithheld?: boolean;
     }
   | {
       readonly kind: 'SAVED_UNVERIFIED';
       readonly rebootAcknowledged: boolean;
+      readonly rebootWithheld?: boolean;
       readonly error: unknown;
     }
   | {
@@ -336,6 +339,16 @@ export class PortsConfigurationController {
       return { kind: 'REJECTED', reason: 'SESSION_CHANGED' };
     if (serialPortsEqual(original.ports, desiredPorts))
       return { kind: 'NO_CHANGES', snapshot: original };
+    // A replacement table must preserve the identifiers, unknown flags and all
+    // opaque bytes. Only its recognized role and baud fields are editable.
+    if (original.writeContractUnverified || desiredPorts.length !== original.ports.length ||
+        desiredPorts.some((port, index) => {
+          const base = original.ports[index];
+          return base.identifier !== port.identifier ||
+            unknownSerialFunctionMask(base) !== unknownSerialFunctionMask(port) ||
+            base.extensionBytes.length !== port.extensionBytes.length ||
+            !base.extensionBytes.every((byte, offset) => byte === port.extensionBytes[offset]);
+        })) return {kind: 'REJECTED', reason: 'WRITE_CONTRACT_UNVERIFIED'};
     const normalized = normalizeSerialPortsForSave(desiredPorts);
     const desiredFeatureMask = deriveSerialPortsFeatureMask(
       original.featureMaskRaw,
@@ -350,7 +363,7 @@ export class PortsConfigurationController {
     if (issues.length > 0)
       return { kind: 'REJECTED', reason: 'INVALID_CONFIGURATION', issues };
 
-    const captured = this.capture(sessionKey);
+    const captured = this.capture(sessionKey, 'WRITE');
     if ('reason' in captured)
       return { kind: 'REJECTED', reason: captured.reason };
     const { client, scheduler, epoch, identity } = captured;
@@ -376,6 +389,7 @@ export class PortsConfigurationController {
         snapshot?: SerialPortsSnapshot;
         readbackError?: unknown;
         rebootAcknowledged: boolean;
+        rebootWithheld: boolean;
       }>({
         id: `ports:save:${sessionKey.sessionId}:${sessionKey.generation}`,
         sessionEffect: 'EXPECT_REBOOT',
@@ -388,22 +402,21 @@ export class PortsConfigurationController {
               },
         execute: async requester => {
           this.assertLive(sessionKey, client, epoch);
-          const freshPorts = await this.readSerialPorts(requester);
-          const freshFeatureMask = await this.readFeatureMask(requester);
+          const {ports: freshPorts, featureMaskRaw: freshFeatureMask, qualified} =
+            await this.readPortConfiguration(requester);
+          if (!qualified) throw new PortsPreflightError('WRITE_CONTRACT_UNVERIFIED');
           if (
             !serialPortsEqual(freshPorts, original.ports) ||
             freshFeatureMask !== original.featureMaskRaw
           ) {
             throw new PortsPreflightError('STALE_BASE');
           }
-          await this.assertDisarmed(
-            sessionKey,
-            client,
-            epoch,
-            requester,
-            acquisition,
-            ownerIdentity,
+          const readDisarmGuard = () => this.readDisarmGuard(
+            sessionKey, client, epoch, requester, acquisition, ownerIdentity, identity.apiVersion.apiVersionMinor,
           );
+          // Preserve the initial armed refusal ahead of optional evidence reads.
+          const initialGuard = await readDisarmGuard();
+          initialGuard();
           /*
            * THE CONTROLLER IS THE FINAL AUTHORITY ON UNPROVEN EVIDENCE.
            *
@@ -463,71 +476,41 @@ export class PortsConfigurationController {
             if (freshIssues.length > 0)
               throw new PortsPreflightError('INVALID_CONFIGURATION');
           }
-          /*
-           * THE MUTATION SEQUENCE.
-           *
-           * Every frame below is preceded by its OWN liveness check, in
-           * the same synchronous turn as the request it guards - no
-           * `await` sits between the check and the submission it
-           * authorises, or the board could change in the gap the check
-           * was supposed to close.
-           *
-           * Checking once at the top of `execute` was the confirmed
-           * defect: a flight controller that restarted after
-           * SET_SERIAL_CONFIG went on to receive SET_FEATURE_CONFIG and
-           * an EEPROM_WRITE, and the flash then held the feature mask
-           * without the port table it describes - one operator intent
-           * split durably across two FC lifetimes.
-           */
           const ledger = new MutationLedger<PortsWriteStage>();
-          this.stopIfNotLive(sessionKey, client, epoch, 'SERIAL_CONFIG', ledger);
-          try {
-            await requester.request(
-              MSP2_COMMON_SET_SERIAL_CONFIG,
-              encodeSerialPorts(normalized),
-              { wireFormat: 'v2' },
-            );
-          } catch (error) {
-            throw this.writeFailure(error, 'SERIAL_CONFIG', ledger);
-          }
-          ledger.acknowledge('SERIAL_CONFIG');
+          const writeStage = async (
+            stage: PortsWriteStage,
+            command: number,
+            payload: Uint8Array,
+            wireFormat: 'v1' | 'v2',
+            initial?: () => void,
+          ) => {
+            let guard: () => void;
+            try {
+              guard = initial ?? await readDisarmGuard();
+              guard();
+            } catch (error) {
+              throw this.stoppedBeforeWrite(error, stage, ledger);
+            }
+            try {
+              await requester.request(command, payload, {wireFormat, beforeFirstDispatch: guard});
+            } catch (error) {
+              if (error instanceof PortsPreflightError) {
+                throw this.stoppedBeforeWrite(error, stage, ledger);
+              }
+              throw this.writeFailure(error, stage, ledger);
+            }
+            if (stage === 'EEPROM') ledger.markPersisted();
+            else ledger.acknowledge(stage);
+          };
 
+          await writeStage('SERIAL_CONFIG', MSP2_COMMON_SET_SERIAL_CONFIG, encodeSerialPorts(normalized), 'v2',
+            needsEvidence.length === 0 ? initialGuard : undefined);
           if (desiredFeatureMask !== original.featureMaskRaw) {
             const featurePayload = new Uint8Array(4);
-            new DataView(featurePayload.buffer).setUint32(
-              0,
-              desiredFeatureMask,
-              true,
-            );
-            this.stopIfNotLive(
-              sessionKey,
-              client,
-              epoch,
-              'FEATURE_CONFIG',
-              ledger,
-            );
-            try {
-              await requester.request(MSP_SET_FEATURE_CONFIG, featurePayload, {
-                wireFormat: 'v1',
-              });
-            } catch (error) {
-              throw this.writeFailure(error, 'FEATURE_CONFIG', ledger);
-            }
-            ledger.acknowledge('FEATURE_CONFIG');
+            new DataView(featurePayload.buffer).setUint32(0, desiredFeatureMask, true);
+            await writeStage('FEATURE_CONFIG', MSP_SET_FEATURE_CONFIG, featurePayload, 'v1');
           }
-
-          /* PERSISTENCE NEVER FOLLOWS LOST LIVENESS. This check is the
-             hard invariant of the repair: if the board is not the one
-             the RAM writes went to, its flash must not be written. */
-          this.stopIfNotLive(sessionKey, client, epoch, 'EEPROM', ledger);
-          try {
-            await requester.request(MSP_EEPROM_WRITE, EMPTY, {
-              wireFormat: 'v1',
-            });
-          } catch (error) {
-            throw this.writeFailure(error, 'EEPROM', ledger);
-          }
-          ledger.markPersisted();
+          await writeStage('EEPROM', MSP_EEPROM_WRITE, EMPTY, 'v1');
 
           let snapshot: SerialPortsSnapshot | undefined;
           let readbackError: unknown;
@@ -538,7 +521,7 @@ export class PortsConfigurationController {
               identity.apiVersion.apiVersionMinor,
             );
             if (
-              !serialPortsEqual(snapshot.ports, normalized) ||
+              snapshot.writeContractUnverified || !serialPortsEqual(snapshot.ports, normalized) ||
               snapshot.featureMaskRaw !== desiredFeatureMask
             ) {
               readbackError = new Error(
@@ -550,14 +533,19 @@ export class PortsConfigurationController {
             readbackError = error;
           }
           let rebootAcknowledged = false;
+          let rebootWithheld = true;
           try {
-            await requester.request(MSP_REBOOT, EMPTY, { wireFormat: 'v1' });
+            const guard = await readDisarmGuard();
+            guard();
+            rebootWithheld = false;
+            await requester.request(MSP_REBOOT, EMPTY, {wireFormat: 'v1', beforeFirstDispatch: guard});
             rebootAcknowledged = true;
-          } catch {
+          } catch (error) {
+            if (error instanceof PortsPreflightError) rebootWithheld = true;
             // EEPROM is already acknowledged. A disappearing link can be the
             // requested reboot, so never lie that the durable save failed.
           }
-          return { snapshot, readbackError, rebootAcknowledged };
+          return { snapshot, readbackError, rebootAcknowledged, rebootWithheld };
         },
       });
       if (result.status === 'SUCCEEDED') {
@@ -569,10 +557,12 @@ export class PortsConfigurationController {
                 sessionKey,
               ),
               rebootAcknowledged: result.result.rebootAcknowledged,
+              ...(result.result.rebootWithheld && {rebootWithheld: true}),
             }
           : {
               kind: 'SAVED_UNVERIFIED',
               rebootAcknowledged: result.result.rebootAcknowledged,
+              ...(result.result.rebootWithheld && {rebootWithheld: true}),
               error: result.result.readbackError,
             };
       }
@@ -613,6 +603,7 @@ export class PortsConfigurationController {
 
   private capture(
     sessionKey: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | {
         client: PortsClient;
@@ -634,10 +625,7 @@ export class PortsConfigurationController {
     if (identification.status === 'IDLE' || identification.status === 'RUNNING')
       return { reason: 'IDENTIFYING' };
     if (
-      identification.status !== 'SUCCEEDED' ||
-      identification.identity.firmware.identifier !== 'BTFL' ||
-      identification.identity.apiVersion.apiVersionMajor !== 1 ||
-      identification.identity.apiVersion.apiVersionMinor < 46
+      !isSupportedConfigurationApi(identification, intent, 46)
     ) {
       return { reason: 'UNSUPPORTED_FIRMWARE' };
     }
@@ -686,40 +674,16 @@ export class PortsConfigurationController {
       throw new PortsPreflightError('LINK_RECOVERING');
   }
 
-  /**
-   * THE LIVENESS CHECK THAT GUARDS ONE MUTATION, and knows what has
-   * already been written.
-   *
-   * Before anything has been acknowledged this is an ordinary preflight
-   * refusal and is rethrown untouched: the aircraft was never modified,
-   * so `REJECTED(DISCONNECTED)` is the whole truth.
-   *
-   * AFTER a write has been acknowledged it is not. The flight
-   * controller's RAM has already moved, and answering `DISCONNECTED`
-   * would tell the operator nothing happened. The ledger is carried out
-   * so the outcome can name exactly which groups landed.
-   */
-  private stopIfNotLive(
-    sessionKey: SetupUiSessionKey,
-    client: PortsClient,
-    epoch: number,
+  private stoppedBeforeWrite(
+    error: unknown,
     stage: PortsWriteStage,
     ledger: MutationLedger<PortsWriteStage>,
-  ): void {
-    try {
-      this.assertLive(sessionKey, client, epoch);
-    } catch (error) {
-      if (!ledger.hasMutated) throw error;
-      throw new AmbiguousPortsWriteError(
-        new MutationStoppedError(stage, ledger.acknowledgedStages, error),
-        stage,
-        ledger.acknowledgedStages,
-        true,
-        /* The frame was never submitted, so it provably did not reach
-           the flight controller. */
-        true,
-      );
-    }
+  ): unknown {
+    if (!ledger.hasMutated) return error;
+    return new AmbiguousPortsWriteError(
+      new MutationStoppedError(stage, ledger.acknowledgedStages, error),
+      stage, ledger.acknowledgedStages, true, true,
+    );
   }
 
   /**
@@ -787,14 +751,16 @@ export class PortsConfigurationController {
     return acquisition;
   }
 
-  private async assertDisarmed(
+  private async readDisarmGuard(
     key: SetupUiSessionKey,
     client: PortsClient,
     epoch: number,
     requester: MspRequester,
     acquisition: BoxIdsAcquisition,
     identity: BoxIdsOwnerIdentity,
-  ): Promise<void> {
+    expectedMinor: number,
+  ): Promise<() => void> {
+    this.assertLive(key, client, epoch);
     const stillOwned = () =>
       this.coordinator.getSessionKey(key.sessionId)?.generation ===
         key.generation &&
@@ -804,35 +770,30 @@ export class PortsConfigurationController {
     this.assertLive(key, client, epoch);
     if (mapping.kind !== 'READY')
       throw new PortsPreflightError('ARMED_STATE_UNKNOWN');
-    const frame = await requester.request(MSP_STATUS_EX, EMPTY, {
-      wireFormat: 'v1',
-    });
-    const status = decodeStatusExDiagnostics(frame.payload);
-    const armed = deriveArmedState(
-      status.flightModeFlagsLow32,
-      status.readiness.extraFlightModeFlagBytes,
-      mapping.permanentIds,
+    return readConfigurationDisarmGuard(
+      requester, mapping.permanentIds,
+      () => {
+        this.assertLive(key, client, epoch);
+        const identification = this.coordinator.getIdentificationState(key.sessionId);
+        if (!isSupportedConfigurationApi(identification, 'WRITE', 46) ||
+            identification.identity.apiVersion.apiVersionMinor !== expectedMinor)
+          throw new PortsPreflightError('WRITE_CONTRACT_UNVERIFIED');
+      },
+      reason => new PortsPreflightError(reason),
     );
-    if (armed === 'ARMED') throw new PortsPreflightError('FC_ARMED');
-    if (armed !== 'DISARMED' || status.readiness.malformedTail)
-      throw new PortsPreflightError('ARMED_STATE_UNKNOWN');
-    this.assertLive(key, client, epoch);
   }
 
-  private async readSerialPorts(
-    requester: MspRequester,
-  ): Promise<readonly MspSerialPortRecord[]> {
-    const frame = await requester.request(MSP2_COMMON_SERIAL_CONFIG, EMPTY, {
-      wireFormat: 'v2',
-    });
-    return decodeSerialPorts(frame.payload);
-  }
-
-  private async readFeatureMask(requester: MspRequester): Promise<number> {
-    const frame = await requester.request(MSP_FEATURE_CONFIG, EMPTY, {
-      wireFormat: 'v1',
-    });
-    return decodeFeatureConfig(frame.payload).enabledFeaturesRaw;
+  private async readPortConfiguration(requester: MspRequester) {
+    const serial = await requester.request(MSP2_COMMON_SERIAL_CONFIG, EMPTY, {wireFormat: 'v2'});
+    const features = await requester.request(MSP_FEATURE_CONFIG, EMPTY, {wireFormat: 'v1'});
+    const ports = decodeSerialPorts(serial.payload);
+    const featureMaskRaw = decodeFeatureConfig(features.payload).enabledFeaturesRaw;
+    // Betaflight defines uniform table rows and explicitly skips opaque extension
+    // bytes in SET. Its handler never consumes a remainder after the final row.
+    const count = serial.payload[0];
+    const qualified = count > 0 && ports.length === count && (serial.payload.length - 1) % count === 0 &&
+      new Set(ports.map(port => port.identifier)).size === count && features.payload.length === 4;
+    return {ports, featureMaskRaw, qualified};
   }
 
   private async readSnapshot(
@@ -840,13 +801,13 @@ export class PortsConfigurationController {
     apiVersionMajor: number,
     apiVersionMinor: number,
   ): Promise<SerialPortsSnapshot> {
-    const ports = await this.readSerialPorts(requester);
-    const featureMaskRaw = await this.readFeatureMask(requester);
+    const {ports, featureMaskRaw, qualified} = await this.readPortConfiguration(requester);
     return Object.freeze({
       ports,
       featureMaskRaw,
       apiVersionMajor,
       apiVersionMinor,
+      ...(qualified && hasQualifiedConfigurationWriteApi(apiVersionMinor) ? {} : {writeContractUnverified: true as const}),
       serialRxProvider: await this.readRxProvider(requester),
       buildOptionIds: await this.readBuildOptions(requester),
       vtxTable: await this.readVtxTable(requester),

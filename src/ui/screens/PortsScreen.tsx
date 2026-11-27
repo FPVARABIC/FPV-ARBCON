@@ -136,6 +136,7 @@ function outcomeKey(outcome: PortsSaveOutcome): string {
      * acknowledgement and stays true either way.
      */
     case 'SAVED_VERIFIED':
+      if (outcome.rebootWithheld) return 'portsConfiguration.outcome.savedRebootWithheld';
       return outcome.rebootAcknowledged
         ? 'portsConfiguration.outcome.saved'
         : 'portsConfiguration.outcome.savedRebootUnconfirmed';
@@ -143,6 +144,7 @@ function outcomeKey(outcome: PortsSaveOutcome): string {
        the readback was not verified AND the reboot was not acknowledged
        is its own sentence, not the readback one reused. */
     case 'SAVED_UNVERIFIED':
+      if (outcome.rebootWithheld) return 'portsConfiguration.outcome.savedUnverifiedRebootWithheld';
       return outcome.rebootAcknowledged
         ? 'portsConfiguration.outcome.savedUnverified'
         : 'portsConfiguration.outcome.savedUnverifiedRebootUnconfirmed';
@@ -608,7 +610,7 @@ export default function PortsScreen({
     assessment.uncertainties;
   const dirty =
     original !== undefined && !serialPortsEqual(original.ports, draft);
-  const controlsDisabled = phase === 'LOADING' || phase === 'SAVING';
+  const controlsDisabled = phase === 'LOADING' || phase === 'SAVING' || original?.writeContractUnverified === true;
   /* DOES THIS SCREEN'S BASELINE BELONG TO THE SESSION IT WOULD WRITE
      THROUGH? `sessionKey` is a prop; `original` and `draft` are state that
      outlive a prop change by at least one render - and by the entire
@@ -833,6 +835,11 @@ export default function PortsScreen({
 
         {snapshot !== undefined ? (
           <>
+            {original?.writeContractUnverified ? (
+              <NoticeBox variant="info" testID="ports-write-unqualified">
+                {t(blockReasonKey('WRITE_CONTRACT_UNVERIFIED'))}
+              </NoticeBox>
+            ) : null}
             <View style={styles.summaryCard}>
               <View>
                 <Text style={styles.summaryTitle}>

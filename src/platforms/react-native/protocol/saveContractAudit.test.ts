@@ -654,30 +654,11 @@ describe('vtx: the paths nothing was checking', () => {
   });
 });
 
-/* ==================================================================== *
- * THE SAME COMPLETE SAVE, ON EVERY API VERSION THE FLOOR ADMITS
- * ==================================================================== */
-
-/**
- * apiVersionCompatibility.test.ts proves this for Failsafe and Power.
- * These are the other two controllers whose fixtures exist here, so the
- * cheap thing to do is the right thing: run the WHOLE save - fresh read,
- * DISARMED proof, write, EEPROM, readback compare - against a board
- * reporting 1.47, then 1.48, then 1.49.
- *
- * The claim being tested is not "the screen opens". It is that the
- * 1.47-shaped payload this app writes is still correct on a newer board,
- * and the readback comparison at the end of the save is what would catch
- * it if it were not.
- *
- * STILL NOT a real 1.48 board. The scripted board answers with the
- * payloads this app decodes, which is exactly the forward-compatibility
- * claim under test. A physical Betaflight 4.7 remains a hardware item.
- */
+/** Compare a full qualified transaction with a readable, unqualified minor. */
 const SAVE_VERSIONS = [47, 48, 49] as const;
 
 describe.each(SAVE_VERSIONS)('a complete OSD save on API 1.%s', minor => {
-  it('writes, persists and verifies against a readback', async () => {
+  it(minor > 48 ? 'keeps unknown API read-only' : 'writes, persists and verifies against a readback', async () => {
     const h = osdHarness(minor);
     const original = await loadOsd(h);
     enqueueOsd(h.client);
@@ -691,13 +672,19 @@ describe.each(SAVE_VERSIONS)('a complete OSD save on API 1.%s', minor => {
       rssiAlarmPercent: 35,
     });
 
+    if (minor > 48) {
+      expect(result).toMatchObject({kind: 'REJECTED'});
+      const mutationCommands = [MSP_SET_OSD_CONFIG, MSP_SET_VTX_CONFIG, MSP_EEPROM_WRITE];
+      expect(h.client.calls.filter(call => mutationCommands.includes(call.command))).toHaveLength(0);
+      return;
+    }
     expect(result.kind).toBe('SAVED_VERIFIED');
     expect(h.client.calls.map(call => call.command)).toContain(MSP_EEPROM_WRITE);
   });
 });
 
 describe.each(SAVE_VERSIONS)('a complete VTX save on API 1.%s', minor => {
-  it('writes, persists and verifies against a readback', async () => {
+  it(minor > 48 ? 'keeps unknown API read-only' : 'writes, persists and verifies against a readback', async () => {
     const h = vtxHarness(minor);
     const original = await loadVtx(h);
     enqueueVtx(h.client);
@@ -708,6 +695,12 @@ describe.each(SAVE_VERSIONS)('a complete VTX save on API 1.%s', minor => {
 
     const result = await h.controller.save(key, original, vtxChannelTwo(original));
 
+    if (minor > 48) {
+      expect(result).toMatchObject({kind: 'REJECTED'});
+      const mutationCommands = [MSP_SET_OSD_CONFIG, MSP_SET_VTX_CONFIG, MSP_EEPROM_WRITE];
+      expect(h.client.calls.filter(call => mutationCommands.includes(call.command))).toHaveLength(0);
+      return;
+    }
     expect(result.kind).toBe('SAVED_VERIFIED');
     expect(h.client.calls.map(call => call.command)).toContain(MSP_EEPROM_WRITE);
   });

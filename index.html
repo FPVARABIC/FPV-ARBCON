@@ -42,6 +42,19 @@
         display: flex;
         flex-direction: column;
       }
+      dialog.fpv-alert {
+        box-sizing: border-box;
+        width: min(460px, calc(100% - 32px));
+        max-height: calc(100% - 32px);
+        border: 0;
+        padding: 0;
+        background: transparent;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      dialog.fpv-alert::backdrop {
+        background: rgba(2, 11, 15, 0.72);
+      }
       /*
         AUD-005: keyboard focus used to be the browser default - a 1px ring
         that disappeared into the former dark surface. Tab traversal worked

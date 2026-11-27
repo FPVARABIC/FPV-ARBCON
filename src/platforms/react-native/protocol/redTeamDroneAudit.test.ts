@@ -74,6 +74,7 @@ interface Rig {
 
 function rig(spec: DroneSpec, apiMinor = spec.hardware.apiMinor): Rig {
   const board = new VirtualFlightController({
+    apiMinor,
     parameters: buildFactoryBoard(spec),
   });
   FLEET.push(board);

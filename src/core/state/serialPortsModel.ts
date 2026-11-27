@@ -197,6 +197,7 @@ export interface VtxTableEvidence {
 }
 
 export interface SerialPortsSnapshot {
+  readonly writeContractUnverified?: true;
   readonly ports: readonly MspSerialPortRecord[];
   /** Complete MSP_FEATURE_CONFIG u32 mask. Unrelated bits are preserved. */
   readonly featureMaskRaw: number;

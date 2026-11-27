@@ -196,7 +196,7 @@ describe('ModesConfigurationController', () => {
  * this app decodes, which IS the forward-compatibility claim under test.
  */
 describe.each([47, 48, 49])('a complete Modes save on API 1.%s', minor => {
-  it('writes every row, persists once and verifies the readback', async () => {
+  it(minor > 48 ? 'keeps unknown API read-only' : 'writes every row, persists once and verifies the readback', async () => {
     const h = harness({apiMinor: minor});
     const original = await loadOriginal(h);
     enqueueSnapshot(h.client);
@@ -206,7 +206,13 @@ describe.each([47, 48, 49])('a complete Modes save on API 1.%s', minor => {
     h.client.enqueue(MSP_EEPROM_WRITE, {payload: EMPTY});
     enqueueSnapshot(h.client, {aux: 2, startStep: 12, endStep: 28, logic: 1});
 
-    await expect(h.controller.save(key, original, changedDraft(original))).resolves.toEqual(
+    const outcome = await h.controller.save(key, original, changedDraft(original));
+    if (minor > 48) {
+      expect(outcome).toMatchObject({kind: 'REJECTED'});
+      expect(h.client.calls.filter(call => [MSP_SET_MODE_RANGE, MSP_EEPROM_WRITE].includes(call.command))).toHaveLength(0);
+      return;
+    }
+    expect(outcome).toEqual(
       expect.objectContaining({kind: 'SAVED_VERIFIED'}),
     );
     expect(h.client.calls.map(call => call.command)).toContain(MSP_EEPROM_WRITE);

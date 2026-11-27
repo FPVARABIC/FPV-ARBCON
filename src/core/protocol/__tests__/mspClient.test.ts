@@ -80,6 +80,23 @@ describe('MspClient - basic round trip and FIFO', () => {
 });
 
 describe('MspClient - queue bound', () => {
+  it('refuses a queued configuration mutation whose evidence expired before dispatch', async () => {
+    const {client, transport} = makeClient();
+    const read = client.request(1, EMPTY, {wireFormat: 'v1'});
+    let fresh = true;
+    const guarded = client.request(250, EMPTY, {wireFormat: 'v1', beforeFirstDispatch: () => {
+      if (!fresh) throw new Error('expired status');
+    }});
+    const rejected = expect(guarded).rejects.toThrow('expired status');
+    fresh = false;
+    transport.resolveNextWrite();
+    transport.emitData(responseFrame(1));
+    await read;
+    await rejected;
+    expect(transport.writes).toHaveLength(0);
+    expect(client.getState()).toBe('READY');
+  });
+
   it('rejects immediately with MSP_QUEUE_FULL once the pending-queue bound is exceeded, never reaching the transport', async () => {
     const { transport, client } = makeClient({ maxPendingRequests: 2 });
     client.request(1, EMPTY, { wireFormat: 'v1' }); // becomes active

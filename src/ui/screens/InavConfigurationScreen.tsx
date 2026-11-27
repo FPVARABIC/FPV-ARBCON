@@ -497,6 +497,7 @@ function Editor({
   const [note, setNote] = useState('');
   const recovery = useMspRecoveryState(sessionKey?.sessionId ?? '');
   const [pendingSection, setPendingSection] = useState<InavSection>();
+  const [writeBlocked, setWriteBlocked] = useState<'BOARD_ID' | 'JOURNAL'>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -514,6 +515,7 @@ function Editor({
         ? inavConfigurationController.pendingSection(sessionKey)
         : undefined,
     );
+    setWriteBlocked(undefined);
     if (active && sessionKey) {
       void inavConfigurationController
         .load(sessionKey, section, () => token === lifetime.current)
@@ -524,6 +526,7 @@ function Editor({
             setBase(outcome.snapshot);
             setDraft(outcome.snapshot);
             setPendingSection(outcome.pendingSection);
+            setWriteBlocked(outcome.writeBlocked);
           }
         });
     }
@@ -547,13 +550,20 @@ function Editor({
 
   const dirty = !!base && !!draft && !inavConfigEqual(base, draft);
   const blocked =
+    !!writeBlocked ||
     (pendingSection !== undefined && pendingSection !== section) ||
     (!!result &&
       ('stages' in result ||
         (result.kind === 'REJECTED' &&
-          ['STALE', 'SESSION', 'FIRMWARE', 'INVALID', 'REVIEW'].includes(
-            result.reason,
-          ))));
+          [
+            'STALE',
+            'SESSION',
+            'FIRMWARE',
+            'INVALID',
+            'REVIEW',
+            'JOURNAL',
+            'BOARD_ID',
+          ].includes(result.reason))));
   const reviewing = pendingSection === section && !blocked;
   useEffect(() => {
     onDirtyChange?.(dirty && !blocked);
@@ -635,7 +645,7 @@ function Editor({
         );
       });
     if (!connectionChanges) {
-      void save();
+      void save(reviewing);
       return;
     }
     const token = lifetime.current;
@@ -644,7 +654,7 @@ function Editor({
       {
         text: t('inavEditor.accept'),
         onPress: () => {
-          if (token === lifetime.current) void save();
+          if (token === lifetime.current) void save(reviewing);
         },
       },
     ]);
@@ -654,7 +664,7 @@ function Editor({
     setResult(undefined);
     setNote(t('inavEditor.discarded'));
   };
-  let message = note;
+  let message = writeBlocked ? t('inavEditor.reasons.' + writeBlocked) : note;
   if (result?.kind === 'REJECTED')
     message = t(
       'inavEditor.reasons.' +
@@ -769,7 +779,9 @@ function Editor({
         visible={dirty && !blocked}
         summary={t('inavEditor.pending')}
         details={changes.map(s => stageName(s, t))}
-        saveLabel={t('inavEditor.save')}
+        saveLabel={t(
+          reviewing ? 'inavEditor.confirmEdited' : 'inavEditor.save',
+        )}
         discardLabel={t('inavEditor.cancel')}
         onSave={submit}
         onDiscard={discard}

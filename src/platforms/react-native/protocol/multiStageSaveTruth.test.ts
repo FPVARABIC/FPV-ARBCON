@@ -233,6 +233,45 @@ const MOTOR_SET_COMMANDS: readonly number[] = [
 ];
 
 describe('a multi-stage save that stops half-way tells the truth about it', () => {
+
+  it.each([
+    [MSP2_COMMON_SET_SERIAL_CONFIG, 'FEATURE_CONFIG', ['SERIAL_CONFIG']],
+    [MSP_SET_FEATURE_CONFIG, 'EEPROM', ['SERIAL_CONFIG', 'FEATURE_CONFIG']],
+  ] as const)('stops Ports if the board arms after command %i', async (command, failedStage, confirmedStages) => {
+    const {board, controller, session, original} = await portsRig('arming-' + command);
+    const durable = store(board, MSP2_COMMON_SERIAL_CONFIG).eeprom;
+    const started = board.requests.length;
+    const armed = afterFrame(board, [command], 1, () => board.setArmed(true));
+    const outcome = await controller.save(session.key, original, editPorts(original));
+    const sent = commandsOf(board, started);
+    expect(armed.fired()).toBe(true);
+    expect(sent.slice(sent.indexOf(command) + 1)).toEqual([MSP_STATUS_EX]);
+    expect(outcome).toEqual({kind: 'PARTIAL_UNPERSISTED', failedStage, confirmedStages, definitelyNotSent: true});
+    expect(store(board, MSP2_COMMON_SERIAL_CONFIG).eeprom).toBe(durable);
+  });
+
+  it('withholds EEPROM when its disarm reply took longer than the freshness window', async () => {
+    jest.useFakeTimers();
+    try {
+      const {board, controller, session, original} = await portsRig('expired-status');
+      const expired = afterFrame(board, [MSP_STATUS_EX], 3, () => jest.advanceTimersByTime(751));
+      const outcome = await controller.save(session.key, original, editPorts(original));
+      expect(expired.fired()).toBe(true);
+      expect(outcome).toMatchObject({kind: 'PARTIAL_UNPERSISTED', failedStage: 'EEPROM', definitelyNotSent: true});
+      expect(commandsOf(board, 0)).not.toContain(MSP_EEPROM_WRITE);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('preserves the verified save and skips reboot if the board arms after EEPROM', async () => {
+    const {board, controller, session, original} = await portsRig('arming-before-reboot');
+    const armed = afterFrame(board, [MSP_EEPROM_WRITE], 1, () => board.setArmed(true));
+    const result = await controller.save(session.key, original, editPorts(original));
+    expect(armed.fired()).toBe(true);
+    expect(result).toMatchObject({kind: 'SAVED_VERIFIED', rebootAcknowledged: false, rebootWithheld: true});
+    expect(commandsOf(board, 0)).not.toContain(MSP_REBOOT);
+  });
   /* =================================================================
    * THE RESTART BETWEEN TWO WRITES
    * ================================================================= */

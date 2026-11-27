@@ -78,6 +78,7 @@ interface Rig {
 
 function rigFor(spec: DroneSpec, apiMinor = spec.hardware.apiMinor): Rig {
   const board = new VirtualFlightController({
+    apiMinor,
     parameters: buildFactoryBoard(spec),
   });
   const session = new VirtualSession({
@@ -145,6 +146,13 @@ describe('virtual drone acceptance - failsafe and board alignment for all five',
         failsafeLoad.snapshot,
         failsafeDraft,
       )) as SaveOutcome;
+      if (droneSpec.hardware.apiMinor > 48) {
+        expect(describeOutcome(failsafeSave)).toBe('REJECTED (UNSUPPORTED_FIRMWARE)');
+        expect(board.requests.filter(r => [MSP_SET_FAILSAFE_CONFIG, MSP_EEPROM_WRITE].includes(r.command))).toHaveLength(0);
+        board.powerCycle();
+        expect(board.readPersisted(MSP_FAILSAFE_CONFIG)).toEqual(buildFactoryBoard(droneSpec).get(MSP_FAILSAFE_CONFIG));
+        return;
+      }
       expectPersisted(failsafeSave, board, `${droneSpec.key} failsafe`);
 
       // ---- BOARD ALIGNMENT ----------------------------------------
@@ -228,7 +236,7 @@ describe('virtual drone acceptance - failsafe and board alignment for all five',
         delayDeciseconds: 20,
       })) as SaveOutcome;
       expect(`${droneSpec.key}: ${describeOutcome(outcome)}`).toBe(
-        `${droneSpec.key}: REJECTED (FC_ARMED)`,
+        `${droneSpec.key}: REJECTED (${droneSpec.hardware.apiMinor > 48 ? 'UNSUPPORTED_FIRMWARE' : 'FC_ARMED'})`,
       );
       expect(board.requests.map(r => r.command)).not.toContain(
         MSP_SET_FAILSAFE_CONFIG,
@@ -425,7 +433,7 @@ describe('virtual drone acceptance - the areas that make each build different', 
  * ==================================================================== */
 
 describe('virtual drone acceptance - the five do not contaminate each other', () => {
-  it('configures all five in one run and each board holds only its own values', async () => {
+  it('keeps each qualified edit and leaves unqualified boards at their own factory values', async () => {
     const boards = new Map<string, VirtualFlightController>();
 
     for (const droneSpec of DRONE_SPECS) {
@@ -456,11 +464,14 @@ describe('virtual drone acceptance - the five do not contaminate each other', ()
       };
     });
     expect(observed).toEqual(
-      DRONE_SPECS.map(droneSpec => ({
-        key: droneSpec.key,
-        delay: droneSpec.target.failsafe.delayDeciseconds,
-        procedure: droneSpec.target.failsafe.procedure,
-      })),
+      DRONE_SPECS.map(droneSpec => {
+        const factory = buildFactoryBoard(droneSpec).get(MSP_FAILSAFE_CONFIG);
+        return {
+          key: droneSpec.key,
+          delay: droneSpec.hardware.apiMinor > 48 ? factory?.[0] : droneSpec.target.failsafe.delayDeciseconds,
+          procedure: droneSpec.hardware.apiMinor > 48 ? factory?.[7] : droneSpec.target.failsafe.procedure,
+        };
+      }),
     );
   });
 });
@@ -471,7 +482,7 @@ describe('virtual drone acceptance - the five do not contaminate each other', ()
 
 describe('virtual drone acceptance - API 1.47 / 1.48 / 1.49', () => {
   it.each([47, 48, 49])(
-    'configures failsafe and board alignment on API 1.%i',
+    'enforces the failsafe write contract on API 1.%i',
     async minor => {
       const {board, session} = rigFor(spec('FREESTYLE'), minor);
       const failsafe = new FailsafeConfigurationController(session.options);
@@ -482,6 +493,11 @@ describe('virtual drone acceptance - API 1.47 / 1.48 / 1.49', () => {
         ...createFailsafeConfigurationDraft(loaded.snapshot),
         delayDeciseconds: 12,
       })) as SaveOutcome;
+      if (minor > 48) {
+        expect(outcome.kind).toBe('REJECTED');
+        expect(board.requests.filter(request => [MSP_SET_FAILSAFE_CONFIG, MSP_EEPROM_WRITE].includes(request.command))).toHaveLength(0);
+        return;
+      }
       expectPersisted(outcome, board, `api-1.${minor} failsafe`);
       expect(board.readParameter(MSP_FAILSAFE_CONFIG)?.[0]).toBe(12);
     },

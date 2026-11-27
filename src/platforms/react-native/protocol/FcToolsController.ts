@@ -726,7 +726,7 @@ export class FcToolsController {
     // The eighth screen. This one kept its own `=== 47` after the other
     // seven moved to the shared floor, so FC Tools refused every
     // operation on Betaflight 4.7 while the screens beside it worked.
-    return isSupportedConfigurationApi(identification)
+    return isSupportedConfigurationApi(identification, 'WRITE')
       ? 'BETAFLIGHT_API_1_47'
       : 'OTHER_FIRMWARE_OR_API';
   }

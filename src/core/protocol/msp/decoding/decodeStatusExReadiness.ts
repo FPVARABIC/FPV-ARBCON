@@ -4,7 +4,7 @@ import {MspPayloadReader} from './MspPayloadReader';
  * Pass 7.7 - BOUNDED readiness parse of MSP_STATUS_EX's OPTIONAL TAIL,
  * verified directly at the pinned API-1.47 authority and rechecked against
  * API 1.48. API 1.48 appends battery-profile bytes after all fields consumed
- * here; the decoder deliberately ignores that forward-compatible suffix.
+ * here; an edit of the active battery profile requires that pair.
  * (BETAFLIGHT_API147_COMMIT = 7348054f268f0058574719c134e9f149565bb8ea):
  *
  *   msp.c:1094-1140 (case MSP_STATUS_EX), after the 13-byte fixed prefix
@@ -41,6 +41,8 @@ export interface MspStatusExReadiness {
   /** MSP_STATUS_EX tail, API >= 1.47 - how many RATE profiles the board
    * has. Absent on older boards, so a selector must not assume one. */
   readonly rateProfileCount?: number;
+  readonly batteryProfileIndex?: number;
+  readonly batteryProfileCount?: number;
   readonly controlRateProfileIndex?: number;
   /** Extra flight-mode-flag bytes beyond the first 32 bits, verbatim. */
   readonly extraFlightModeFlagBytes?: readonly number[];
@@ -169,5 +171,9 @@ export function decodeStatusExReadiness(payload: Uint8Array): MspStatusExReadine
   }
   const rateProfileCount = reader.readU8();
   consumed += 1;
-  return {...tail, cpuTempDeciCelsius, rateProfileCount};
+  const profiles = {...tail, cpuTempDeciCelsius, rateProfileCount};
+  if (remaining() < 2) return profiles;
+  const batteryProfileCount = reader.readU8();
+  const batteryProfileIndex = reader.readU8();
+  return {...profiles, batteryProfileCount, batteryProfileIndex};
 }

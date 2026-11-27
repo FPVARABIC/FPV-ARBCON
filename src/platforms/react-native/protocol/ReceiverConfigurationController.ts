@@ -1,3 +1,4 @@
+import {isSupportedConfigurationApi} from './betaflightApiSupport';
 import {
   MSP_BUILD_INFO, MSP_EEPROM_WRITE, MSP_FEATURE_CONFIG, MSP_REBOOT, MSP_RSSI_CONFIG,
   MSP_RC_DEADBAND, MSP_RX_CONFIG, MSP_RX_MAP, MSP_SET_RSSI_CONFIG,
@@ -329,7 +330,7 @@ export class ReceiverConfigurationController {
     // caller that hand-built a target must not be able to route around
     // it and write a mode we cannot fully configure.
     if (modeTarget !== undefined && !receiverModeIsWritable(modeTarget.mode)) return {kind: 'REJECTED', reason: 'MODE_NOT_WRITABLE'};
-    const captured = this.capture(sessionKey);
+    const captured = this.capture(sessionKey, 'WRITE');
     if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
     const {client, scheduler, epoch} = captured;
     let interlock;
@@ -544,12 +545,12 @@ export class ReceiverConfigurationController {
     confirmed?.push(stage);
   }
 
-  private capture(key: SetupUiSessionKey): {client: ReceiverClient; scheduler: MspTelemetryScheduler; epoch: number; identity: Extract<MspIdentificationState, {status: 'SUCCEEDED'}>['identity']} | {reason: ReceiverBlockReason} {
+  private capture(key: SetupUiSessionKey, intent: 'READ' | 'WRITE' = 'READ'): {client: ReceiverClient; scheduler: MspTelemetryScheduler; epoch: number; identity: Extract<MspIdentificationState, {status: 'SUCCEEDED'}>['identity']} | {reason: ReceiverBlockReason} {
     if (this.appStateOwner.getPhase() !== 'ACTIVE') return {reason: 'APP_BACKGROUNDED'};
     if (this.isMotorTestActive(key.sessionId)) return {reason: 'MOTOR_TEST_ACTIVE'};
     const identification = this.coordinator.getIdentificationState(key.sessionId);
     if (identification.status === 'IDLE' || identification.status === 'RUNNING') return {reason: 'IDENTIFYING'};
-    if (identification.status !== 'SUCCEEDED' || identification.identity.firmware.identifier !== 'BTFL' || identification.identity.apiVersion.apiVersionMajor !== 1 || identification.identity.apiVersion.apiVersionMinor < 47) return {reason: 'UNSUPPORTED_FIRMWARE'};
+    if (!isSupportedConfigurationApi(identification, intent)) return {reason: 'UNSUPPORTED_FIRMWARE'};
     const client = this.coordinator.getActiveMspClient(key.sessionId);
     const scheduler = this.coordinator.getTelemetryScheduler(key.sessionId);
     if (this.coordinator.getOwnershipState(key.sessionId) !== 'ACTIVE' || this.coordinator.getSessionKey(key.sessionId)?.generation !== key.generation || client === undefined || scheduler === undefined) return {reason: 'DISCONNECTED'};
@@ -706,7 +707,7 @@ export class ReceiverConfigurationController {
    * telemetry refresh is scheduled against a link that is going away.
    */
   async requestReboot(sessionKey: SetupUiSessionKey): Promise<ReceiverRebootOutcome> {
-    const captured = this.capture(sessionKey);
+    const captured = this.capture(sessionKey, 'WRITE');
     if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
     const {client, scheduler, epoch} = captured;
     let interlock;

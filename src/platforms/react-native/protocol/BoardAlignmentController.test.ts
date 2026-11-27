@@ -535,18 +535,9 @@ describe('BoardAlignmentController', () => {
   });
 });
 
-/**
- * API 1.47, 1.48 AND 1.49 - a full save at each, not just admission.
- *
- * Neither the firmware handler (msp.c) nor betaflight-configurator's
- * parser branches on API version for command 38 or 39, so the payload is
- * the same on all three. This asserts that claim end to end rather than
- * trusting the reading: if a version gate were ever introduced here, the
- * 1.48 and 1.49 rows would stop producing an identical frame.
- */
 describe('board alignment across API versions', () => {
   it.each([47, 48, 49])(
-    'reads and saves identically on API 1.%i',
+    'reads and checks write qualification on API 1.%i',
     async minor => {
       const h = harness({minor});
       const original = await loadOriginal(h, NEUTRAL);
@@ -557,9 +548,13 @@ describe('board alignment across API versions', () => {
       enqueueRead(h.client, ROTATED);
       h.client.enqueue(MSP_REBOOT, {payload: EMPTY});
 
-      await expect(
-        h.controller.save(key, original, {...ROTATED}),
-      ).resolves.toEqual({
+      const outcome = await h.controller.save(key, original, {...ROTATED});
+      if (minor > 48) {
+        expect(outcome).toMatchObject({kind: 'REJECTED'});
+        expect(h.client.calls.filter(call => [MSP_SET_BOARD_ALIGNMENT_CONFIG, MSP_EEPROM_WRITE, MSP_REBOOT].includes(call.command))).toHaveLength(0);
+        return;
+      }
+      expect(outcome).toEqual({
         kind: 'SAVED_VERIFIED',
         snapshot: ROTATED,
         rebootAcknowledged: true,

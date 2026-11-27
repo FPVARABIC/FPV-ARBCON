@@ -81,6 +81,9 @@ export interface MspRequestOptions {
   flags?: number;
   /** Overrides MSP_RESPONSE_TIMEOUT_MILLIS for this request only. */
   responseTimeoutMs?: number;
+  /** Re-evaluate a guarded configuration request when it leaves the FIFO.
+   * A thrown error rejects this request before any bytes reach the transport. */
+  beforeFirstDispatch?: () => void;
   /**
    * BETAFLIGHT'S OWN RESEND, and the reason this option exists.
    *
@@ -237,6 +240,7 @@ class SettleOnce<T> {
 }
 
 interface PendingRequest {
+  beforeFirstDispatch?: () => void;
   command: number;
   payload: Uint8Array;
   wireFormat: MspWireFormat;
@@ -917,6 +921,7 @@ export class MspClient {
         payload,
         wireFormat: options.wireFormat,
         flags: options.flags,
+        beforeFirstDispatch: options.beforeFirstDispatch,
         responseTimeoutMs: options.responseTimeoutMs ?? MSP_RESPONSE_TIMEOUT_MILLIS,
         resend: options.resend,
         settle,
@@ -1540,6 +1545,19 @@ export class MspClient {
     // Registered before the transport write is ever called - see request()'s
     // doc comment on the write-vs-response race this ordering exists for.
     this.active = active;
+
+    if (pending.beforeFirstDispatch !== undefined) {
+      try {
+        pending.beforeFirstDispatch();
+      } catch (error) {
+        if (this.active === active) this.active = undefined;
+        pending.settle.reject(error);
+        this.pump();
+        return;
+      }
+      // A synchronous teardown inside the check already settled this request.
+      if (this.active !== active) return;
+    }
 
     let writePromise: Promise<void>;
     try {

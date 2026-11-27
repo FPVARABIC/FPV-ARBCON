@@ -109,7 +109,7 @@ export class FailsafeConfigurationController {
     if (!isOwnedByConfigurationSession(original, key)) return {kind: 'REJECTED', reason: 'SESSION_CHANGED'};
     if (failsafeDraftsEqual(createFailsafeConfigurationDraft(original), draft)) return {kind: 'NO_CHANGES', snapshot: original};
     if (validateFailsafeDraft(draft, original).length > 0) return {kind: 'REJECTED', reason: 'INVALID_CONFIGURATION'};
-    const captured = this.capture(key); if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
+    const captured = this.capture(key, 'WRITE'); if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
     const {client, scheduler, epoch} = captured; let interlock;
     try {interlock = acquireMotorConfigurationInterlock(client);} catch (error) {return error instanceof MotorConfigurationTransactionInProgressError ? {kind: 'REJECTED', reason: 'CONFIGURATION_BUSY'} : {kind: 'FAILED', error};}
     try {
@@ -170,10 +170,10 @@ export class FailsafeConfigurationController {
     }
     ledger.acknowledge(stage);
   }
-  private capture(key: SetupUiSessionKey): {client: FailsafeClient; scheduler: MspTelemetryScheduler; epoch: number} | {reason: FailsafeBlockReason} {
+  private capture(key: SetupUiSessionKey, intent: 'READ' | 'WRITE' = 'READ'): {client: FailsafeClient; scheduler: MspTelemetryScheduler; epoch: number} | {reason: FailsafeBlockReason} {
     if (this.appStateOwner.getPhase() !== 'ACTIVE') return {reason: 'APP_BACKGROUNDED'}; if (this.isMotorTestActive(key.sessionId)) return {reason: 'MOTOR_TEST_ACTIVE'};
     const identification = this.coordinator.getIdentificationState(key.sessionId); if (identification.status === 'IDLE' || identification.status === 'RUNNING') return {reason: 'IDENTIFYING'};
-    if (!isSupportedConfigurationApi(identification)) return {reason: 'UNSUPPORTED_FIRMWARE'};
+    if (!isSupportedConfigurationApi(identification, intent)) return {reason: 'UNSUPPORTED_FIRMWARE'};
     const client = this.coordinator.getActiveMspClient(key.sessionId); const scheduler = this.coordinator.getTelemetryScheduler(key.sessionId);
     if (this.coordinator.getOwnershipState(key.sessionId) !== 'ACTIVE' || this.coordinator.getSessionKey(key.sessionId)?.generation !== key.generation || client === undefined || scheduler === undefined) return {reason: 'DISCONNECTED'};
     if (this.coordinator.getMspRecoveryState(key.sessionId) !== 'READY') return {reason: 'LINK_RECOVERING'}; return {client, scheduler, epoch: client.getEpoch()};

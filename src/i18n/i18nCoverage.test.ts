@@ -286,6 +286,7 @@ const PORT_BLOCK_REASONS: Record<PortsBlockReason, true> = {
   STALE_BASE: true,
   INVALID_CONFIGURATION: true,
   EVIDENCE_NOT_VERIFIED: true,
+  WRITE_CONTRACT_UNVERIFIED: true,
 };
 
 const GPS_BLOCK_REASONS: Record<GpsBlockReason, true> = {

@@ -177,6 +177,7 @@ export interface VirtualFlightControllerOptions {
    *  store; anything absent is a command this board does not answer. */
   readonly parameters: ReadonlyMap<number, Uint8Array>;
   readonly armed?: boolean;
+  readonly apiMinor?: number;
   /** Permanent box ids, as MSP_BOXIDS would report them. */
   readonly boxIds?: readonly number[];
 }
@@ -250,6 +251,7 @@ export class VirtualFlightController {
   private eeprom: Map<number, Uint8Array>;
   private epoch = 1;
   private armedState: boolean;
+  private readonly apiMinor: number;
   private readonly boxIds: readonly number[];
   private readonly faults: VirtualFaultPlan[] = [];
   private readonly seen = new Map<number, number>();
@@ -261,6 +263,7 @@ export class VirtualFlightController {
   constructor(options: VirtualFlightControllerOptions) {
     this.ram = cloneStore(options.parameters);
     this.eeprom = cloneStore(options.parameters);
+    this.apiMinor = options.apiMinor ?? 47;
     this.armedState = options.armed === true;
     this.boxIds = options.boxIds ?? [0];
   }
@@ -464,6 +467,8 @@ export class VirtualFlightController {
       0x45, 0x01,
       /* numberOfRateProfiles. */
       6,
+      // msp.c at 0ccf5955 appends BATTERY_PROFILE_COUNT and active index in API 1.48.
+      ...(this.apiMinor >= 48 ? [3, 0] : []),
     ]);
     return bytes;
   }

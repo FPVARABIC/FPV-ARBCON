@@ -382,7 +382,7 @@ describe('GeneralConfigurationController', () => {
  * above already do it.
  */
 describe.each([47, 48, 49])('a complete Configuration save on API 1.%s', minor => {
-  it('writes, persists and verifies the readback', async () => {
+  it(minor > 48 ? 'keeps unknown API read-only' : 'writes, persists and verifies the readback', async () => {
     const h = harness();
     h.state.identification = identification(minor);
     enqueueSnapshot(h.client);
@@ -397,12 +397,16 @@ describe.each([47, 48, 49])('a complete Configuration save on API 1.%s', minor =
     enqueueSnapshot(h.client, { featureMask: 2 ** 22 });
     h.client.enqueue(MSP_REBOOT, { payload: EMPTY });
 
-    await expect(
-      h.controller.save(key, loaded.snapshot, {
+    const outcome = await h.controller.save(key, loaded.snapshot, {
         ...createGeneralConfigurationDraft(loaded.snapshot),
         featureMaskRaw: 2 ** 22,
-      }),
-    ).resolves.toMatchObject({ kind: 'SAVED_VERIFIED' });
+    });
+    if (minor > 48) {
+      expect(outcome).toMatchObject({kind: 'REJECTED'});
+      expect(h.client.calls.filter(call => [MSP_SET_FEATURE_CONFIG, MSP_EEPROM_WRITE, MSP_REBOOT].includes(call.command))).toHaveLength(0);
+      return;
+    }
+    expect(outcome).toMatchObject({kind: 'SAVED_VERIFIED'});
     expect(h.client.calls.map(call => call.command)).toContain(MSP_EEPROM_WRITE);
   });
 });

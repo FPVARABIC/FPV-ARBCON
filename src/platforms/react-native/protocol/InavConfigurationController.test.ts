@@ -10,6 +10,8 @@ import {
   type InavConfiguration,
   type InavSection,
 } from '../../../core/firmware-adapters/inavConfiguration';
+import { createBoardSaveJournal } from './boardSaveJournal';
+import { BoardSaveJournalError } from './boardSaveJournalTypes';
 import { InavConfigurationController } from './InavConfigurationController';
 import { acquireMotorConfigurationInterlock } from './motorConfigurationInterlock';
 import type { ModesSessionCoordinator } from './ModesConfigurationController';
@@ -25,7 +27,7 @@ const mutationCommands = [
   C.setRange,
   C.eeprom,
 ] as number[];
-function fixture() {
+function fixture(journal = createBoardSaveJournal()) {
   const input = new Map<number, Uint8Array>([
     [C.uid, bytes(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)],
     [C.name, bytes(65)],
@@ -145,11 +147,14 @@ function fixture() {
         },
       } as MspIdentificationState),
   };
-  const controller = new InavConfigurationController({
-    coordinator,
-    appStateOwner: { getPhase: () => 'ACTIVE' },
-    isMotorTestActive: () => state.motor,
-  });
+  const freshController = () =>
+    new InavConfigurationController({
+      journal,
+      coordinator,
+      appStateOwner: { getPhase: () => 'ACTIVE' },
+      isMotorTestActive: () => state.motor,
+    });
+  const controller = freshController();
   async function load<K extends InavSection>(
     kind: K,
   ): Promise<Extract<InavConfiguration, { kind: K }>> {
@@ -158,7 +163,17 @@ function fixture() {
     return result.snapshot as Extract<InavConfiguration, { kind: K }>;
   }
   const changes = () => calls.filter(c => mutationCommands.includes(c));
-  return { controller, client, load, calls, input, state, changes, inject };
+  return {
+    controller,
+    freshController,
+    client,
+    load,
+    calls,
+    input,
+    state,
+    changes,
+    inject,
+  };
 }
 
 function twoChanges(base: InavConfiguration): InavConfiguration {
@@ -193,7 +208,7 @@ describe('INAV shared configuration editors', () => {
       baud: [8, 8, 0, 8],
     });
     expect(modes.slots[1]).toEqual({ mode: 216, aux: 99, start: 4, end: 31 });
-    expect(h.calls).toEqual([C.ports, C.boxNames, C.boxIds, C.ranges]);
+    expect(h.calls).toEqual([C.uid, C.ports, C.boxNames, C.boxIds, C.ranges]);
     expect(h.changes()).toEqual([]);
   });
   it('writes just the altered UART, preserving unknown mask bits and every other record', async () => {
@@ -212,8 +227,8 @@ describe('INAV shared configuration editors', () => {
     before[9 + 6] = 7;
     expect(h.input.get(C.ports)).toEqual(before);
     expect(h.calls).toEqual([
-      C.ports,
       C.uid,
+      C.ports,
       C.ports,
       C.status,
       C.setPort,
@@ -572,7 +587,7 @@ describe('INAV shared configuration editors', () => {
     expect(h.calls).toEqual([]);
     lease.release();
     expect((await opening).kind).toBe('LOADED');
-    expect(h.calls).toEqual([C.name, C.alignment, C.timezone]);
+    expect(h.calls).toEqual([C.uid, C.name, C.alignment, C.timezone]);
   });
 
   it('serializes read-only navigation and rejects overlapping saves on the same client', async () => {
@@ -582,6 +597,7 @@ describe('INAV shared configuration editors', () => {
       h.load('MODES'),
     ]);
     expect(h.calls).toEqual([
+      C.uid,
       C.name,
       C.alignment,
       C.timezone,
@@ -598,5 +614,183 @@ describe('INAV shared configuration editors', () => {
     });
     expect(second).toEqual({ kind: 'REJECTED', reason: 'BUSY' });
     expect((await saving).kind).toBe('VERIFIED');
+  });
+});
+
+describe('board-wide write-ahead recovery', () => {
+  it('retains the marker before the first SET, across reload, and isolates A from B', async () => {
+    const journal = createBoardSaveJournal();
+    const a = fixture(journal);
+    const base = await a.load('CONFIGURATIONS');
+    const boardA = 'INAV:0102030405060708090a0b0c';
+    let recordedBeforeWire = false;
+    a.inject.before = command => {
+      if (command === C.setName)
+        recordedBeforeWire = journal.read(boardA)?.section === 'CONFIGURATIONS';
+    };
+    a.inject.after = command => {
+      if (command === C.setName) throw new Error('lost reply');
+    };
+    expect(
+      (await a.controller.save(key, base, { ...base, name: [66] })).kind,
+    ).toBe('RAM_UNCONFIRMED');
+    expect(recordedBeforeWire).toBe(true);
+    expect(a.changes()).toEqual([C.setName]);
+
+    a.inject.after = () => {};
+    a.calls.length = 0;
+    const reopened = a.freshController();
+    const modes = await reopened.load(key, 'MODES');
+    expect(modes).toMatchObject({
+      kind: 'LOADED',
+      pendingSection: 'CONFIGURATIONS',
+    });
+    if (modes.kind !== 'LOADED') throw new Error('Cannot read modes');
+    expect(
+      await reopened.save(key, modes.snapshot, twoChanges(modes.snapshot)),
+    ).toEqual({
+      kind: 'REJECTED',
+      reason: 'REVIEW',
+    });
+    expect(a.changes()).toEqual([]);
+
+    const b = fixture(journal);
+    b.input.get(C.uid)![0] = 84;
+    const ports = await b.load('PORTS');
+    expect(
+      await b.controller.save(key, ports, twoChanges(ports)),
+    ).toMatchObject({ kind: 'VERIFIED' });
+    expect(journal.read(boardA)?.section).toBe('CONFIGURATIONS');
+
+    const review = await reopened.load(key, 'CONFIGURATIONS');
+    if (review.kind !== 'LOADED' || review.snapshot.kind !== 'CONFIGURATIONS')
+      throw new Error('Cannot review');
+    expect(review.snapshot.name).toEqual([66]);
+    // An ordinary save of an unrelated field of the same editor is not consent
+    // to persist the previously uncertain name.
+    expect(
+      await reopened.save(key, review.snapshot, {
+        ...review.snapshot,
+        alignment: ['1', '0', '0'],
+      }),
+    ).toEqual({ kind: 'REJECTED', reason: 'REVIEW' });
+    expect(a.changes()).toEqual([]);
+    expect(
+      (await reopened.save(key, review.snapshot, review.snapshot, true)).kind,
+    ).toBe('VERIFIED');
+    expect(a.changes()).toEqual([C.eeprom]);
+    expect(journal.read(boardA)).toBeUndefined();
+  });
+
+  it.each([bytes(), new Uint8Array(12), new Uint8Array(12).fill(255)])(
+    'preserves reads and refuses all writes without a unique board identifier',
+    async invalidUid => {
+      const journal = createBoardSaveJournal();
+      delete journal.sessionKeyWithoutUid;
+      const h = fixture(journal);
+      // Web has no process-local fallback for a UID that cannot survive reload.
+      h.input.set(C.uid, invalidUid);
+      const outcome = await h.controller.load(key, 'CONFIGURATIONS');
+      expect(outcome).toMatchObject({
+        kind: 'LOADED',
+        writeBlocked: 'BOARD_ID',
+      });
+      if (outcome.kind !== 'LOADED') throw new Error('Expected snapshot');
+      expect(
+        await h.controller.save(
+          key,
+          outcome.snapshot,
+          twoChanges(outcome.snapshot),
+        ),
+      ).toEqual({ kind: 'REJECTED', reason: 'BOARD_ID' });
+      expect(h.changes()).toEqual([]);
+    },
+  );
+
+  it.each(['read', 'record'] as const)(
+    'rejects unavailable storage at %s before any wire mutation',
+    async step => {
+      const journal = createBoardSaveJournal();
+      journal[step] = () => {
+        throw new BoardSaveJournalError();
+      };
+      const h = fixture(journal);
+      const result = await h.controller.load(key, 'CONFIGURATIONS');
+      expect(result.kind).toBe('LOADED');
+      if (result.kind !== 'LOADED') throw new Error('Expected snapshot');
+      if (step === 'read') expect(result.writeBlocked).toBe('JOURNAL');
+      expect(
+        await h.controller.save(
+          key,
+          result.snapshot,
+          twoChanges(result.snapshot),
+        ),
+      ).toEqual({ kind: 'REJECTED', reason: 'JOURNAL' });
+      expect(h.changes()).toEqual([]);
+    },
+  );
+
+  it('rejects another window during a save, and a reviewed record superseded before dispatch', async () => {
+    const journal = createBoardSaveJournal();
+    const h = fixture(journal);
+    const uid = 'INAV:0102030405060708090a0b0c';
+    const base = await h.load('CONFIGURATIONS');
+    await journal.withLock(uid, async () => {
+      expect(await h.controller.save(key, base, twoChanges(base))).toEqual({
+        kind: 'REJECTED',
+        reason: 'BUSY',
+      });
+    });
+    journal.record(uid, 'CONFIGURATIONS');
+    const reviewed = await h.load('CONFIGURATIONS');
+    journal.record(uid, 'CONFIGURATIONS');
+    expect(await h.controller.save(key, reviewed, reviewed, true)).toEqual({
+      kind: 'REJECTED',
+      reason: 'REVIEW',
+    });
+    expect(h.changes()).toEqual([]);
+  });
+
+  it('removes only a definitely refused first attempt and retains any previous obligation', async () => {
+    const journal = createBoardSaveJournal();
+    const h = fixture(journal);
+    const uid = 'INAV:0102030405060708090a0b0c';
+    const base = await h.load('CONFIGURATIONS');
+    h.inject.before = command => {
+      if (command === C.setName) throw { code: 'MSP_REMOTE_ERROR' };
+    };
+    expect((await h.controller.save(key, base, twoChanges(base))).kind).toBe(
+      'REJECTED',
+    );
+    expect(journal.read(uid)).toBeUndefined();
+
+    journal.record(uid, 'CONFIGURATIONS');
+    const reviewed = await h.load('CONFIGURATIONS');
+    expect(
+      (await h.controller.save(key, reviewed, twoChanges(reviewed), true)).kind,
+    ).toBe('REJECTED');
+    expect(journal.read(uid)?.section).toBe('CONFIGURATIONS');
+  });
+
+  it('retains the native session-only fallback for controllers without a usable UID', async () => {
+    const journal = createBoardSaveJournal();
+    const a = fixture(journal);
+    a.input.set(C.uid, new Uint8Array(12));
+    const base = await a.load('CONFIGURATIONS');
+    a.inject.after = command => {
+      if (command === C.setName) throw new Error('lost reply');
+    };
+    expect((await a.controller.save(key, base, twoChanges(base))).kind).toBe(
+      'RAM_UNCONFIRMED',
+    );
+    expect(await a.controller.load(key, 'PORTS')).toMatchObject({
+      pendingSection: 'CONFIGURATIONS',
+    });
+    const b = fixture(journal);
+    b.input.set(C.uid, new Uint8Array(12));
+    expect(await b.controller.load(key, 'PORTS')).toMatchObject({
+      kind: 'LOADED',
+      pendingSection: undefined,
+    });
   });
 });

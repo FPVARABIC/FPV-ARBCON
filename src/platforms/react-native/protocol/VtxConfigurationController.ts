@@ -236,7 +236,7 @@ export class VtxConfigurationController {
       return { kind: 'NO_CHANGES', snapshot: original };
     if (validateVtxDraft(draft, original).length > 0)
       return { kind: 'REJECTED', reason: 'INVALID_CONFIGURATION' };
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured)
       return { kind: 'REJECTED', reason: captured.reason };
     const { client, scheduler, epoch } = captured;
@@ -452,6 +452,7 @@ export class VtxConfigurationController {
   }
   private capture(
     key: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | { client: VtxClient; scheduler: MspTelemetryScheduler; epoch: number }
     | { reason: VtxBlockReason } {
@@ -465,7 +466,7 @@ export class VtxConfigurationController {
     if (identification.status === 'IDLE' || identification.status === 'RUNNING')
       return { reason: 'IDENTIFYING' };
     if (
-      !isSupportedConfigurationApi(identification)
+      !isSupportedConfigurationApi(identification, intent)
     )
       return { reason: 'UNSUPPORTED_FIRMWARE' };
     const client = this.coordinator.getActiveMspClient(key.sessionId);

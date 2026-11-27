@@ -475,7 +475,7 @@ export class BlackboxConfigurationController {
       return {kind: 'NO_CHANGES', snapshot: observed};
     }
 
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) {
       return {kind: 'REJECTED', reason: captured.reason};
     }
@@ -697,7 +697,7 @@ export class BlackboxConfigurationController {
       return {kind: 'REFUSED', reason: 'DATAFLASH_NOT_READY'};
     }
 
-    const captured = this.capture(key);
+    const captured = this.capture(key, 'WRITE');
     if ('reason' in captured) {
       return {kind: 'REJECTED', reason: captured.reason};
     }
@@ -891,6 +891,7 @@ export class BlackboxConfigurationController {
 
   private capture(
     key: SetupUiSessionKey,
+    intent: 'READ' | 'WRITE' = 'READ',
   ):
     | {client: MspClient; scheduler: MspTelemetryScheduler; epoch: number}
     | {reason: BlackboxBlockReason} {
@@ -903,7 +904,7 @@ export class BlackboxConfigurationController {
     if (identification.status === 'IDLE' || identification.status === 'RUNNING') {
       return {reason: 'IDENTIFYING'};
     }
-    if (!isSupportedConfigurationApi(identification)) {
+    if (!isSupportedConfigurationApi(identification, intent)) {
       return {reason: 'UNSUPPORTED_FIRMWARE'};
     }
     const client = this.coordinator.getActiveMspClient(key.sessionId);
