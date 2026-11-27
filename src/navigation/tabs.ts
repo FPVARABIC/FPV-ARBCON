@@ -12,6 +12,8 @@ export type MainTabKey =
   | 'PORTS'
   | 'GPS'
   | 'NAVIGATION'
+  | 'MIXER'
+  | 'PROGRAMMING'
   | 'CONFIGURATIONS'
   | 'RECEIVER'
   | 'PID'
@@ -169,11 +171,28 @@ export const MAIN_TABS: readonly MainTabDefinition[] = Object.freeze([
   }),
 ]);
 
-const navigationTab: MainTabDefinition = {key: 'NAVIGATION', labelKey: 'inavWorkspace.navigation', implemented: true};
+const navigationTab: MainTabDefinition = {
+  key: 'NAVIGATION', labelKey: 'inavWorkspace.navigation', implemented: true,
+};
+const mixerTab: MainTabDefinition = {
+  key: 'MIXER', labelKey: 'inavWorkspace.mixer', implemented: true,
+};
+const programmingTab: MainTabDefinition = {
+  key: 'PROGRAMMING', labelKey: 'inavWorkspace.programming', implemented: true,
+};
 const completedTabs = MAIN_TABS.filter(tab => tab.implemented);
+const inavTabs = [
+  ...completedTabs.filter(tab =>
+    ['SETUP', 'PORTS', 'GPS', 'CONFIGURATIONS', 'MODES'].includes(tab.key),
+  ),
+  navigationTab,
+  mixerTab,
+  ...completedTabs.filter(tab => tab.key === 'SENSORS'),
+  programmingTab,
+];
 export const WORKSPACE_TABS = {
   betaflight: completedTabs,
-  'inav-2.5': [...completedTabs.filter(tab => ['SETUP', 'PORTS', 'CONFIGURATIONS', 'MODES', 'GPS'].includes(tab.key)), navigationTab, ...completedTabs.filter(tab => tab.key === 'SENSORS')],
+  'inav-2.5': inavTabs,
   identity: completedTabs.filter(tab => tab.key === 'SETUP'),
 } as const;
 
@@ -181,8 +200,7 @@ export const WORKSPACE_TABS = {
 export const INITIAL_MAIN_TAB: MainTabKey = 'SETUP';
 
 export function findTab(key: MainTabKey): MainTabDefinition {
-  if (key === navigationTab.key) return navigationTab;
-  const found = MAIN_TABS.find(tab => tab.key === key);
+  const found = MAIN_TABS.find(tab => tab.key === key) ?? inavTabs.find(tab => tab.key === key);
   if (found === undefined) {
     // Unreachable while MainTabKey and MAIN_TABS agree, which the type
     // system enforces at every call site. Throwing beats returning a

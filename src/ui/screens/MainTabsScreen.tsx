@@ -75,6 +75,8 @@ import {
 } from '../../navigation/tabs';
 import {useVerifiedWorkspaceIdentity} from '../session/useVerifiedWorkspaceIdentity';
 import {workspaceProfile, type WorkspaceProfile} from '../../core/protocol/msp/identification/workspaceProfile';
+import {InavMixerScreen} from './InavMixerScreen';
+import {InavProgrammingScreen} from './InavProgrammingScreen';
 import {FamilyOverview, InavSensors, InavNavigation} from './InavWorkspace';
 import type { RootStackParamList } from '../../navigation/types';
 
@@ -682,6 +684,14 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
         {mountedTabs.includes('NAVIGATION') && (
           <TabPanel tabKey="NAVIGATION" active={activeTab === 'NAVIGATION'} Screen={InavNavigation as never} screenProps={sensorsProps} />
         )}
+        {mountedTabs.includes('MIXER') && (
+          <TabPanel
+            tabKey="MIXER"
+            active={activeTab === 'MIXER'}
+            Screen={InavMixerScreen as never}
+            screenProps={sensorsProps}
+          />
+        )}
         {mountedTabs.includes('CONFIGURATIONS') ? (
           <TabPanel
             tabKey="CONFIGURATIONS"
@@ -762,6 +772,14 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
             screenProps={sensorsProps}
           />
         ) : null}
+        {mountedTabs.includes('PROGRAMMING') && (
+          <TabPanel
+            tabKey="PROGRAMMING"
+            active={activeTab === 'PROGRAMMING'}
+            Screen={InavProgrammingScreen as never}
+            screenProps={sensorsProps}
+          />
+        )}
         {mountedTabs.includes('BLACKBOX') ? (
           <TabPanel
             tabKey="BLACKBOX"

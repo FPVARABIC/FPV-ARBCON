@@ -27,6 +27,8 @@ import {
 import { useSetupSessionDisconnect } from './setupSessionHost';
 import { colors } from '../theme';
 import { Button } from '../components/controls';
+import { InavMissionPanel } from './InavMissionPanel';
+import { InavCalibrationScreen } from './InavCalibrationScreen';
 import FlightInstruments from '../components/setup/FlightInstruments';
 
 type SensorReport = ReturnType<typeof decodeInavSensorStatus>;
@@ -150,71 +152,93 @@ export function InavSensors({
   active: boolean;
 }) {
   const { t } = useTranslation();
+  const [section, setSection] = useState<'health' | 'calibration'>('health');
+  const showHealth = active && section === 'health';
   useEffect(() => {
-    if (active && sessionKey) return acquireInavSensorHealth(sessionKey);
-  }, [active, sessionKey]);
+    if (showHealth && sessionKey) return acquireInavSensorHealth(sessionKey);
+  }, [showHealth, sessionKey]);
   const state = useTelemetryValue<SensorReport>(
     sessionKey?.sessionId ?? '',
     INAV_SENSOR_HEALTH_POLL_ID,
-    active,
+    showHealth,
   );
   const report = state.status === 'FRESH' ? state.value : undefined;
   return (
     <ScrollView
       style={styles.root}
       contentContainerStyle={styles.content}
-      testID="inav-sensor-health"
+      testID={
+        section === 'health' ? 'inav-sensor-health' : 'inav-sensor-calibration'
+      }
     >
       <Text style={styles.title}>{t('tabs.sensors')}</Text>
-      <View style={styles.card}>
-        <Text style={styles.heading}>{t('inavWorkspace.hardware')}</Text>
-        <Text style={styles.description}>
-          {report
-            ? t(
-                report.hardwareHealth === 1
-                  ? 'inavWorkspace.healthy'
-                  : report.hardwareHealth === 0
-                  ? 'inavWorkspace.fault'
-                  : 'inavWorkspace.unknown',
-              )
-            : t(
-                state.status === 'STALE'
-                  ? 'gpsSystem.stale'
-                  : state.status === 'ERROR'
-                  ? 'inavWorkspace.readError'
-                  : 'inavWorkspace.waiting',
-              )}
-        </Text>
-        {report && (
-          <View style={styles.grid}>
-            {Object.entries(report.sensors).map(([name, code]) => (
-              <View
-                key={name}
-                style={styles.sensor}
-                testID={`inav-sensor-${name}`}
-              >
-                <Text style={styles.description}>
-                  {t(`inavWorkspace.sensors.${name}`)}
-                </Text>
-                <Text style={styles.value}>
-                  {t(
-                    code === 0
-                      ? 'inavWorkspace.absent'
-                      : code === 1
-                      ? 'inavWorkspace.available'
-                      : code === 2
-                      ? 'inavWorkspace.notDetected'
-                      : code === 3
-                      ? 'inavWorkspace.unhealthy'
-                      : 'inavWorkspace.unknown',
-                  )}{' '}
-                  · {code}
-                </Text>
-              </View>
-            ))}
-          </View>
-        )}
+      <View style={styles.actions}>
+        <Button
+          label={t('inavWorkspace.healthTab')}
+          variant={section === 'health' ? 'primary' : 'secondary'}
+          testID="inav-open-health"
+          onPress={() => setSection('health')}
+        />
+        <Button
+          label={t('inavCalibration.title')}
+          variant={section === 'calibration' ? 'primary' : 'secondary'}
+          testID="inav-open-calibration"
+          onPress={() => setSection('calibration')}
+        />
       </View>
+      {section === 'calibration' ? (
+        <InavCalibrationScreen sessionKey={sessionKey} active={active} />
+      ) : (
+        <View style={styles.card}>
+          <Text style={styles.heading}>{t('inavWorkspace.hardware')}</Text>
+          <Text style={styles.description}>
+            {report
+              ? t(
+                  report.hardwareHealth === 1
+                    ? 'inavWorkspace.healthy'
+                    : report.hardwareHealth === 0
+                    ? 'inavWorkspace.fault'
+                    : 'inavWorkspace.unknown',
+                )
+              : t(
+                  state.status === 'STALE'
+                    ? 'gpsSystem.stale'
+                    : state.status === 'ERROR'
+                    ? 'inavWorkspace.readError'
+                    : 'inavWorkspace.waiting',
+                )}
+          </Text>
+          {report && (
+            <View style={styles.grid}>
+              {Object.entries(report.sensors).map(([name, code]) => (
+                <View
+                  key={name}
+                  style={styles.sensor}
+                  testID={`inav-sensor-${name}`}
+                >
+                  <Text style={styles.description}>
+                    {t(`inavWorkspace.sensors.${name}`)}
+                  </Text>
+                  <Text style={styles.value}>
+                    {t(
+                      code === 0
+                        ? 'inavWorkspace.absent'
+                        : code === 1
+                        ? 'inavWorkspace.available'
+                        : code === 2
+                        ? 'inavWorkspace.notDetected'
+                        : code === 3
+                        ? 'inavWorkspace.unhealthy'
+                        : 'inavWorkspace.unknown',
+                    )}{' '}
+                    · {code}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      )}
     </ScrollView>
   );
 }
@@ -286,6 +310,7 @@ export function InavNavigation({
           </Text>
         )}
       </View>
+      <InavMissionPanel sessionKey={sessionKey} active={active} />
     </ScrollView>
   );
 }

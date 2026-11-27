@@ -11,6 +11,7 @@ import {
   type InavSection,
 } from '../../../core/firmware-adapters/inavConfiguration';
 import { InavConfigurationController } from './InavConfigurationController';
+import { acquireMotorConfigurationInterlock } from './motorConfigurationInterlock';
 import type { ModesSessionCoordinator } from './ModesConfigurationController';
 import type { MspIdentificationState } from './MspSessionCoordinator';
 
@@ -157,7 +158,7 @@ function fixture() {
     return result.snapshot as Extract<InavConfiguration, { kind: K }>;
   }
   const changes = () => calls.filter(c => mutationCommands.includes(c));
-  return { controller, load, calls, input, state, changes, inject };
+  return { controller, client, load, calls, input, state, changes, inject };
 }
 
 function twoChanges(base: InavConfiguration): InavConfiguration {
@@ -563,6 +564,17 @@ describe('INAV shared configuration editors', () => {
     });
     expect(h.changes()).toEqual([]);
   });
+  it('opens a shared editor after the preceding inspection releases its client', async () => {
+    const h = fixture();
+    const lease = acquireMotorConfigurationInterlock(h.client);
+    const opening = h.controller.load(key, 'CONFIGURATIONS');
+    await Promise.resolve();
+    expect(h.calls).toEqual([]);
+    lease.release();
+    expect((await opening).kind).toBe('LOADED');
+    expect(h.calls).toEqual([C.name, C.alignment, C.timezone]);
+  });
+
   it('serializes read-only navigation and rejects overlapping saves on the same client', async () => {
     const h = fixture();
     const [general, modes] = await Promise.all([

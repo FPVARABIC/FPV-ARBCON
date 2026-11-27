@@ -25,6 +25,7 @@ import {
 } from './MspSessionCoordinator';
 import { setupAppStateTelemetryOwner } from './setupAppStateTelemetryOwner';
 import {
+  acquireConfigurationReadInterlock,
   acquireMotorConfigurationInterlock,
   MotorConfigurationTransactionInProgressError,
 } from './motorConfigurationInterlock';
@@ -222,9 +223,12 @@ export class InavConfigurationController {
     captured: Connection,
     id: string,
     run: (requester: MspRequester) => Promise<InavConfiguration>,
+    checkRead?: () => void,
   ): Promise<InavConfiguration> {
     this.assertCurrent(key, captured);
-    const lock = acquireMotorConfigurationInterlock(captured.client);
+    const lock = checkRead
+      ? await acquireConfigurationReadInterlock(captured.client, checkRead)
+      : acquireMotorConfigurationInterlock(captured.client);
     try {
       const operations = createMspOperationCoordinator(
         captured.client,
@@ -316,6 +320,7 @@ export class InavConfigurationController {
             pending = this.debt(captured.client, key.generation, uid);
             return readInavConfiguration(section, requester, check);
           },
+          check,
         );
         if (pending) this.reviewed.set(snapshot, pending);
         return { kind: 'LOADED', snapshot, pendingSection: pending?.section };

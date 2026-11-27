@@ -102,7 +102,7 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
     why:
       'Setup is the TAB HOST, not a screen of its own: it draws the strip and ' +
       'mounts whichever panel is active. Its own behaviour is tab switching, ' +
-      'blur and mount policy, which is what those files drive. The seventeen ' +
+      'blur and mount policy, which is what those files drive. The ' +
       'destinations it hosts are counted separately below.',
   },
   FirmwareFlasher: {
@@ -149,8 +149,22 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
   LED: {by: 'INTERACTION_CENSUS', as: 'LED'},
   NAVIGATION: {
     by: 'DEDICATED_TESTS',
-    files: ['src/core/protocol/msp/decoding/decodeInavTelemetry.test.ts', 'src/platforms/react-native/protocol/gpsDetailTelemetry.test.ts'],
-    why: 'The INAV navigation report is read-only. Its payload and its visible-screen polling lifetime are both verified.',
+    files: [
+      'src/core/protocol/msp/decoding/decodeInavTelemetry.test.ts',
+      'src/platforms/react-native/protocol/gpsDetailTelemetry.test.ts',
+      'src/ui/screens/InavMissionPanel.test.tsx',
+    ],
+    why: 'The INAV navigation tests drive the live report and the stored mission panel on the same destination.',
+  },
+  MIXER: {
+    by: 'DEDICATED_TESTS',
+    files: ['src/core/firmware-adapters/inavMixer.test.ts', 'src/ui/screens/InavMixerScreen.test.tsx', 'src/ui/screens/MainTabsScreen.inavTools.test.tsx'],
+    why: 'The INAV mixer uses firmware-specific table fixtures and is reached from either workspace navigation surface.',
+  },
+  PROGRAMMING: {
+    by: 'DEDICATED_TESTS',
+    files: ['src/core/firmware-adapters/inavProgramming.test.ts', 'src/ui/screens/InavProgrammingScreen.test.tsx', 'src/ui/screens/MainTabsScreen.inavTools.test.tsx'],
+    why: 'The INAV programming screen has dedicated rule fixtures and a shell harness for switching between controller families.',
   },
   SENSORS: {by: 'INTERACTION_CENSUS', as: 'Sensors'},
   BLACKBOX: {by: 'INTERACTION_CENSUS', as: 'Blackbox'},

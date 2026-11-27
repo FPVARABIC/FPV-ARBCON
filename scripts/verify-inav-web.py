@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -65,10 +66,16 @@ class PortBridge:
         self.writer = None
         self.pump = None
         self.commands = []
+        self.sent_at = []
         self.future_api = False
         self.drop_ack = None
         self.waiting_ack = None
         self.dropped = []
+        self.hold_command = None
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+        self.waypoint_delay = 0
+        self.waypoint_started = asyncio.Event()
 
     async def open(self):
         for attempt in range(40):
@@ -118,6 +125,14 @@ class PortBridge:
         else:
             command = -1
         self.commands.append(command)
+        self.sent_at.append(perf_counter())
+        if command == 118 and self.waypoint_delay:
+            self.waypoint_started.set()
+            await asyncio.sleep(self.waypoint_delay)
+        if self.hold_command == command:
+            self.hold_command = None
+            self.held.set()
+            await asyncio.wait_for(self.release.wait(), timeout=10)
         # Deliberately unverified API. All other responses still originate at SITL.
         if self.future_api and command == 1:
             await self.page.evaluate('b => window.receiveSerial(b)', [36,77,62,3,1,0,2,6,6])
@@ -126,6 +141,47 @@ class PortBridge:
             self.waiting_ack, self.drop_ack = command, None
         self.writer.write(packet)
         await self.writer.drain()
+
+
+def crc8(data):
+    crc = 0
+    for value in data:
+        crc ^= value
+        for _ in range(8):
+            crc = ((crc << 1) ^ (0xd5 if crc & 0x80 else 0)) & 0xff
+    return crc
+
+
+async def seed_local_sitl(port, waypoint_count=2):
+    """Populate volatile data in the private INAV process while the browser is disconnected."""
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+
+    async def request(command, payload=b''):
+        body = struct.pack('<BHH', 0, command, len(payload)) + payload
+        writer.write(b'$X<' + body + bytes([crc8(body)]))
+        await writer.drain()
+        header = await asyncio.wait_for(reader.readexactly(8), 3)
+        assert header[:3] == b'$X>' and int.from_bytes(header[4:6], 'little') == command, (command, header)
+        reply = await asyncio.wait_for(reader.readexactly(int.from_bytes(header[6:8], 'little') + 1), 3)
+        assert crc8(header[3:] + reply[:-1]) == reply[-1]
+        return reply[:-1]
+
+    try:
+        assert await request(2) == b'INAV' and await request(3) == bytes([9, 1, 0])
+        for index in range(1, waypoint_count + 1):
+            record = struct.pack('<BBiiihhhB', index, 1, index * 10000, -index * 20000,
+                                 100, 0, 0, 0, 0xa5 if index == waypoint_count else 0)
+            assert await request(209, record) == b''
+        assert (await request(20))[-1] == waypoint_count
+        assert await request(0x1006, struct.pack('<B4H', 0, 2250, 2000, 2000, 2000)) == b''
+        # Disabled persisted rule in the upper half of INAV's 64-bit configured-slot mask.
+        rule = struct.pack('<BBbBBiBiB', 33, 0, -1, 0, 0, -37, 0, 0, 0)
+        assert await request(0x2023, rule) == b''
+        assert await request(0x2214, struct.pack('<Bi', 7, -42)) == b''
+        assert await request(0x203b, bytes([33])) == rule[1:]
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
 
 async def verify(args, url, restart_inav, switch_betaflight):
@@ -167,11 +223,70 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await by_id('main-tabs').wait_for(state='detached')
             await by_id('start-configure').wait_for()
 
+        async def check_phase3(width, seeded=False):
+            measured = {}
+            start = len(bridge.commands)
+            for tab, screen, ready in [
+                ('NAVIGATION', 'inav-mission', 'inav-mission-row-2' if seeded else 'inav-mission-empty'),
+                ('MIXER', 'inav-mixer-screen', 'inav-mixer-ready'),
+                ('SENSORS', 'inav-calibration', 'inav-calibration-values'),
+                ('PROGRAMMING', 'inav-programming', 'inav-programming-ready'),
+            ]:
+                if tab == 'SENSORS':
+                    await visit(tab, 'inav-open-calibration')
+                    await by_id('inav-open-calibration').click()
+                else:
+                    await visit(tab, screen)
+                await by_id(ready).wait_for()
+                panel = by_id('main-tab-panel-' + tab)
+                bounds = await panel.bounding_box()
+                content = await by_id(screen).bounding_box()
+                rail = await by_id('main-side-rail').bounding_box() if await by_id('main-side-rail').is_visible() else None
+                assert abs(bounds['width'] + (rail['width'] if rail else 0) - width) <= 2, (tab, bounds, rail)
+                assert content['width'] >= bounds['width'] - 96, (tab, bounds, content)
+                assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (tab, width)
+                measured[tab] = round(content['width'])
+                if tab == 'NAVIGATION' and seeded:
+                    markers = by_id('inav-mission-map').locator('svg circle')
+                    await markers.nth(1).wait_for()
+                    assert await markers.count() == 2
+                    assert '0.0020000, -0.0040000' in await by_id(ready).inner_text()
+                    assert await page.locator('[data-testid^="inav-mission-row-"]').count() == 2
+                if tab == 'MIXER':
+                    row = by_id('inav-mixer-0-motor-0')
+                    if seeded:
+                        assert '0.250' in await row.inner_text()
+                    else:
+                        assert await row.count() == 0
+                if tab == 'SENSORS':
+                    for sensor in ('accelerometer', 'compass', 'opticalFlow'):
+                        await by_id('inav-calibration-' + sensor).wait_for()
+                    await by_id('inav-calibration-faces').wait_for()
+                    reading = await by_id('inav-calibration-accelerometer').inner_text()
+                    assert all(f'{axis} 4096' in reading for axis in 'XYZ'), reading
+                if tab == 'PROGRAMMING':
+                    if seeded:
+                        assert '-37' in await by_id('inav-programming-slot-33').inner_text()
+                        assert '-42' in await by_id('inav-programming-var-7').inner_text()
+                    else:
+                        await by_id('inav-programming-empty').wait_for()
+                if tab == 'SENSORS':
+                    await by_id('inav-open-health').click()
+                    await by_id('inav-sensor-gyro').wait_for()
+            commands = bridge.commands[start:]
+            polling = {108, 121, 151}
+            expected = ([20, 118, 118, 20] if seeded else [20]) + [
+                0x2000, 0x2010, 0x1005, 0x2020, 0x2000, 14, 0x203c,
+            ] + ([0x203b] if seeded else []) + [0x2028, 0x2027]
+            assert [c for c in commands if c not in polling] == expected, commands
+            await visit('SETUP', 'family-setup')
+            return {'viewport': width, **measured}
+
         try:
             await page.goto(url)
             await connect()
             await by_id('family-setup').get_by_text('INAV · MSP 2.5').wait_for()
-            assert await page.locator('[data-testid^="main-rail-"]').count() == 7
+            assert await page.locator('[data-testid^="main-rail-"]').count() == 9
             sizes = [(768, 820), (1024, 768), (1366, 768), (1920, 1080), (2560, 1440), (3440, 2440)]
             for width, height in sizes:
                 await page.set_viewport_size({'width': width, 'height': height})
@@ -188,6 +303,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
                 assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 await visit('NAVIGATION', 'inav-navigation')
                 await by_id('inav-nav-mode').wait_for()
+                await by_id('inav-mission-empty').wait_for()
                 first = len(bridge.commands)
                 await asyncio.sleep(1.5)
                 assert set(bridge.commands[first:]) == {121}, bridge.commands[first:]
@@ -205,7 +321,24 @@ async def verify(args, url, restart_inav, switch_betaflight):
                     await visit(tab, panel)
             inav_transitions = len(timings)
             counts = dict(Counter(bridge.commands))
-            assert set(counts) == {1, 2, 4, 106, 108, 121, 151, 166}, counts
+            assert set(counts) == {1, 2, 4, 20, 106, 108, 121, 151, 166}, counts
+            phase3_widths = []
+            for width, height in sizes:
+                await page.set_viewport_size({'width': width, 'height': height})
+                phase3_widths.append(await check_phase3(width))
+            await page.set_viewport_size({'width': 1440, 'height': 900})
+            # Switch tabs while the first mixer read still owns a serial transaction.
+            bridge.hold_command = 0x2000
+            await visit('MIXER', 'inav-mixer-screen')
+            await asyncio.wait_for(bridge.held.wait(), 5)
+            first = len(bridge.commands)
+            try:
+                await visit('PROGRAMMING', 'inav-programming')
+            finally:
+                bridge.release.set()
+            await by_id('inav-programming-ready').wait_for()
+            assert bridge.commands[first:] == [0x203c, 0x2028, 0x2027], bridge.commands[first:]
+            await visit('SETUP', 'family-setup')
             editor_widths = []
             for width, height in sizes:
                 await page.set_viewport_size({'width': width, 'height': height})
@@ -262,6 +395,18 @@ async def verify(args, url, restart_inav, switch_betaflight):
             original_angle = await by_id('inav-general-angle-1').input_value()
             original_offset = await by_id('inav-general-offset').input_value()
             mark = len(bridge.commands)
+            await by_id('inav-general-name').fill('مسودة')
+            await by_id('main-rail-MIXER').click()
+            await by_id('web-alert-button-0').click()
+            assert await by_id('inav-general-name').input_value() == 'مسودة'
+            assert 0x2010 not in bridge.commands[mark:]
+            await by_id('main-rail-MIXER').click()
+            await by_id('web-alert-button-1').click()
+            await by_id('inav-mixer-ready').wait_for()
+            await visit('CONFIGURATIONS', 'inav-general-name')
+            assert await by_id('inav-general-name').input_value() == original_name
+            assert not (set(bridge.commands[mark:]) & writes)
+            mark = len(bridge.commands)
             await by_id('inav-general-name').fill('تجربة')
             await cancel('configurations', mark)
             assert await by_id('inav-general-name').input_value() == original_name
@@ -291,6 +436,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await asyncio.sleep(1.6)
             assert set(bridge.commands[first:]) == {113}, bridge.commands[first:]
             await visit('NAVIGATION', 'inav-nav-mode')
+            await by_id('inav-mission-empty').wait_for()
             first = len(bridge.commands)
             await asyncio.sleep(1.6)
             assert set(bridge.commands[first:]) == {121}, bridge.commands[first:]
@@ -341,6 +487,35 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await save('configurations', [11])
             await visit('SETUP', 'family-disconnect')
             await disconnect('family-disconnect')
+            await seed_local_sitl(args.inav_port)
+            await connect()
+            await check_phase3(1440, seeded=True)
+            await disconnect('family-disconnect')
+            count = 24
+            await seed_local_sitl(args.inav_port, waypoint_count=count)
+            await connect()
+            first = len(bridge.commands)
+            bridge.waypoint_delay = .12
+            await visit('NAVIGATION', 'inav-mission')
+            await by_id(f'inav-mission-row-{count}').wait_for()
+            requests = list(zip(bridge.commands[first:], bridge.sent_at[first:]))
+            waypoint_times = [t for c, t in requests if c == 118]
+            assert len(waypoint_times) == count, requests
+            live = [t for c, t in requests if c == 121 and waypoint_times[0] < t < waypoint_times[-1]]
+            assert len(live) >= 2, requests
+            checkpoints = [waypoint_times[0], *live, waypoint_times[-1]]
+            longest_gap = max(b - a for a, b in zip(checkpoints, checkpoints[1:]))
+            assert longest_gap < 2.5, requests  # INAV navigation status becomes stale at 2500 ms.
+            bridge.waypoint_started.clear()
+            await by_id('inav-mission-reload').click()
+            await asyncio.wait_for(bridge.waypoint_started.wait(), 3)
+            await visit('MIXER', 'inav-mixer-ready')
+            first = len(bridge.commands)
+            await asyncio.sleep(.9)
+            assert set(bridge.commands[first:]).isdisjoint({118, 121}), bridge.commands[first:]
+            bridge.waypoint_delay = 0
+            await visit('SETUP', 'family-disconnect')
+            await disconnect('family-disconnect')
             bridge.future_api = True
             await connect()
             await by_id('family-setup').get_by_text('INAV · MSP 2.6').wait_for()
@@ -357,6 +532,10 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await visit('GPS', 'gps-configuration-panel')
             assert await by_id('inav-gps-statistics').count() == 0
             assert await by_id('main-rail-NAVIGATION').count() == 0
+            assert await by_id('main-rail-MIXER').count() == 0
+            assert await by_id('main-rail-PROGRAMMING').count() == 0
+            await visit('SENSORS', 'main-tab-panel-SENSORS')
+            assert await by_id('inav-open-calibration').count() == 0
             await visit('SETUP','setup-chrome-disconnect')
             await disconnect('setup-chrome-disconnect')
             bridge.port = args.inav_port
@@ -429,7 +608,13 @@ async def verify(args, url, restart_inav, switch_betaflight):
                               'betaflight_tab_widths': [1280, 3440], 'cli_exclusive_guard': True,
                               'alternating_connections': 20,
                               'viewport_sizes': sizes, 'measured_widths': widths, 'p95_ms_all_transitions': sorted(timings)[int(len(timings)*.95)],
-                              'betaflight_tabs': 17, 'betaflight_1_47_cold_readbacks': bf_editor_checks, 'inav_tabs': 7, 'editor_writes': [general_writes, port_writes, mode_writes], 'editor_field_widths': editor_widths, 'cold_restarts': 2, 'lost_eeprom_ack': bridge.dropped, 'unknown_api_tabs': 1, 'page_errors': errors}))
+                              'inav_tools_workspace_widths': phase3_widths, 'inav_tools_seeded': True,
+                              'delayed_waypoints': count, 'interleaved_nav_polls': len(live),
+                              'longest_nav_gap_ms': round(longest_gap * 1000),
+                              'inav_interrupted_mixer_read': True, 'betaflight_tabs': 17,
+                              'betaflight_1_47_cold_readbacks': bf_editor_checks, 'inav_tabs': 9,
+                              'editor_writes': [general_writes, port_writes, mode_writes], 'editor_field_widths': editor_widths,
+                              'cold_restarts': 2, 'lost_eeprom_ack': bridge.dropped, 'unknown_api_tabs': 1, 'page_errors': errors}))
         finally:
             await bridge.close()
             await browser.close()

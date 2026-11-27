@@ -35,6 +35,8 @@ export const TAB_ICONS: Record<MainTabKey, IconName> = {
   PORTS: 'cable',
   GPS: 'satellite',
   NAVIGATION: 'navigation',
+  MIXER: 'layers',
+  PROGRAMMING: 'binary',
   CONFIGURATIONS: 'settings-2',
   RECEIVER: 'radio',
   PID: 'sliders-horizontal',
