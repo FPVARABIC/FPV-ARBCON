@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useState} from 'react';
 import {Alert, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {useTranslation} from 'react-i18next';
 import {createPowerConfigurationDraft, powerDraftsEqual, validatePowerDraft, type MspBatteryState, type MspPowerConfigurationSnapshot, type PowerConfigurationDraft, type TelemetryValue} from '../../core';
@@ -7,7 +7,7 @@ import {isOwnedByDifferentConfigurationSession} from '../../core/state/configura
 import {StickyActionBar} from '../components/editing'; import {PROSE_MEASURE, colors, radii, spacing, typography, useContentEnvelope} from '../theme';
 import {Button, ChoiceChips, NoticeBox, Stepper as SharedStepper} from '../components/controls';
 import {partialApplyMessage, unconfirmedWriteMessage} from '../presentation/writeStageNames';
-export interface PowerControllerPort {load(key: SetupUiSessionKey): Promise<PowerLoadOutcome>; save(key: SetupUiSessionKey, original: MspPowerConfigurationSnapshot, draft: PowerConfigurationDraft): Promise<PowerSaveOutcome>}
+export interface PowerControllerPort {load(key: SetupUiSessionKey, signal?: AbortSignal): Promise<PowerLoadOutcome>; save(key: SetupUiSessionKey, original: MspPowerConfigurationSnapshot, draft: PowerConfigurationDraft): Promise<PowerSaveOutcome>}
 export interface PowerBatteryScreenProps {readonly sessionKey?: SetupUiSessionKey; readonly active: boolean; readonly onOpenMotors: () => void; readonly onDirtyChange?: (dirty: boolean) => void; readonly controller?: PowerControllerPort}
 type Phase = 'IDLE' | 'LOADING' | 'READY' | 'SAVING' | 'ERROR';
 function valueOf<T>(value: TelemetryValue<T>): T | undefined {return value.status === 'FRESH' || value.status === 'STALE' ? value.value : undefined;}
@@ -21,7 +21,34 @@ const BatteryLive = React.memo(function BatteryLive({sessionKey, active}: {sessi
     told the operator the pack was at this voltage NOW. The poller
     already knows it is not; this passes it on. */}{state.status === 'STALE' ? <Text style={styles.liveStale} testID="power-live-stale">آخر قيمة وصلت من المتحكم؛ لم تصل قراءة جديدة.</Text> : null}<Text style={styles.liveTitle}>{connected ? `${battery?.cellCount}S بطارية متصلة` : state.status === 'FRESH' ? 'لا توجد بطارية مكتشفة' : 'بانتظار القياس الحي'}</Text></View><View style={[styles.liveDot, connected && styles.liveDotOn]} /></View><View style={styles.metrics}><View style={styles.metric}><Text style={styles.metricValue}>{voltage === undefined ? '—' : `${voltage.toFixed(2)} V`}</Text><Text style={styles.metricLabel}>الجهد</Text></View><View style={styles.metric}><Text style={styles.metricValue}>{current === undefined ? '—' : `${current.toFixed(2)} A`}</Text><Text style={styles.metricLabel}>التيار</Text></View><View style={styles.metric}><Text style={styles.metricValue}>{battery?.consumedMah ?? '—'} mAh</Text><Text style={styles.metricLabel}>المستهلك</Text></View><View style={styles.metric}><Text style={styles.metricValue}>{battery?.configuredCapacityMah ?? '—'} mAh</Text><Text style={styles.metricLabel}>السعة المضبوطة</Text></View></View></View>;});
 export default function PowerBatteryScreen({sessionKey, active, onOpenMotors, onDirtyChange, controller = powerConfigurationController}: PowerBatteryScreenProps): React.JSX.Element {const {t} = useTranslation(); const {maxWidth} = useContentEnvelope(true); const [phase, setPhase] = useState<Phase>('IDLE'); const [snapshot, setSnapshot] = useState<MspPowerConfigurationSnapshot>(); const [draft, setDraft] = useState<PowerConfigurationDraft>(); const [loadOutcome, setLoadOutcome] = useState<PowerLoadOutcome>(); const [saveOutcome, setSaveOutcome] = useState<PowerSaveOutcome>(); const [reloadToken, setReloadToken] = useState(0);
-  useEffect(() => {if (active && sessionKey !== undefined) return acquirePowerTelemetry(sessionKey);}, [active, sessionKey]); useEffect(() => {if (!active || sessionKey === undefined) return; let cancelled = false; setPhase('LOADING'); setSaveOutcome(undefined); controller.load(sessionKey).then(outcome => {if (cancelled) return; setLoadOutcome(outcome); if (outcome.kind === 'LOADED') {setSnapshot(outcome.snapshot); setDraft(createPowerConfigurationDraft(outcome.snapshot)); setPhase('READY');} else {setSnapshot(undefined); setDraft(undefined); setPhase('ERROR');}}).catch(error => {if (cancelled) return; setLoadOutcome({kind: 'FAILED', error}); setSnapshot(undefined); setDraft(undefined); setPhase('ERROR');}); return () => {cancelled = true;};}, [active, controller, reloadToken, sessionKey]);
+  useEffect(() => {if (active && sessionKey !== undefined) return acquirePowerTelemetry(sessionKey);}, [active, sessionKey]);
+  useLayoutEffect(() => {
+    if (!active || sessionKey === undefined) return;
+    const visible = new AbortController();
+    setPhase('LOADING');
+    setLoadOutcome(undefined);
+    setSaveOutcome(undefined);
+    controller.load(sessionKey, visible.signal).then(outcome => {
+      if (visible.signal.aborted) return;
+      setLoadOutcome(outcome);
+      if (outcome.kind === 'LOADED') {
+        setSnapshot(outcome.snapshot);
+        setDraft(createPowerConfigurationDraft(outcome.snapshot));
+        setPhase('READY');
+      } else {
+        setSnapshot(undefined);
+        setDraft(undefined);
+        setPhase('ERROR');
+      }
+    }).catch(error => {
+      if (visible.signal.aborted) return;
+      setLoadOutcome({kind: 'FAILED', error});
+      setSnapshot(undefined);
+      setDraft(undefined);
+      setPhase('ERROR');
+    });
+    return () => visible.abort();
+  }, [active, controller, reloadToken, sessionKey]);
   const dirty = snapshot !== undefined && draft !== undefined && !powerDraftsEqual(createPowerConfigurationDraft(snapshot), draft); useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]); useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]); const issues = useMemo(() => draft === undefined || snapshot === undefined ? [] : validatePowerDraft(draft, snapshot), [draft, snapshot]);
   /* DOES THIS SCREEN'S BASELINE BELONG TO THE SESSION IT WOULD WRITE
      THROUGH? `sessionKey` is a prop; the snapshot and the draft are state

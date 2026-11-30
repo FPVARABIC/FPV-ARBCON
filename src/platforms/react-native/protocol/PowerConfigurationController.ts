@@ -3,7 +3,7 @@ import type {MspClientState} from '../../../core/protocol/mspClient'; import {re
 import {
   isOwnedByConfigurationSession,
   rememberConfigurationSession,
-} from '../../../core/state/configurationSessionOwnership'; import {isMotorTestSessionActive} from './motorTestCapability'; import {mspSessionCoordinator, type MspIdentificationState, type MspSessionOwnershipState, type SetupUiSessionKey} from './MspSessionCoordinator'; import {setupAppStateTelemetryOwner, type SetupAppStatePhase} from './setupAppStateTelemetryOwner'; import {acquireMotorConfigurationInterlock, MotorConfigurationTransactionInProgressError} from './motorConfigurationInterlock';
+} from '../../../core/state/configurationSessionOwnership'; import {isMotorTestSessionActive} from './motorTestCapability'; import {mspSessionCoordinator, type MspIdentificationState, type MspSessionOwnershipState, type SetupUiSessionKey} from './MspSessionCoordinator'; import {setupAppStateTelemetryOwner, type SetupAppStatePhase} from './setupAppStateTelemetryOwner'; import {acquireConfigurationReadInterlock, acquireMotorConfigurationInterlock, MotorConfigurationTransactionInProgressError} from './motorConfigurationInterlock';
 import {MutationLedger, MutationStoppedError, type PartialApplyEvidence} from './configurationSaveLedger';
 import {hasQualifiedMeterLayout} from '../../../core/protocol/msp/decoding/decodePowerConfiguration';
 import {hasQualifiedConfigurationWriteApi, isSupportedConfigurationApi} from './betaflightApiSupport';
@@ -13,7 +13,7 @@ export interface PowerSessionCoordinator {getOwnershipState(sessionId: string): 
 export interface PowerAppStateOwner {getPhase(): SetupAppStatePhase}
 export type PowerBlockReason = 'DISCONNECTED' | 'IDENTIFYING' | 'UNSUPPORTED_FIRMWARE' | 'APP_BACKGROUNDED' | 'LINK_RECOVERING' | 'FC_ARMED' | 'ARMED_STATE_UNKNOWN' | 'MOTOR_TEST_ACTIVE' | 'CONFIGURATION_BUSY' | 'STALE_BASE' | 'INVALID_CONFIGURATION' | 'WRITE_CONTRACT_UNVERIFIED' | 'SESSION_CHANGED';
 export type PowerSaveStage = {readonly group: PowerWriteGroup; readonly id?: number} | {readonly group: 'EEPROM'};
-export type PowerLoadOutcome = {readonly kind: 'LOADED'; readonly snapshot: MspPowerConfigurationSnapshot} | {readonly kind: 'REJECTED'; readonly reason: PowerBlockReason} | {readonly kind: 'SESSION_ENDED'} | {readonly kind: 'FAILED'; readonly error: unknown};
+export type PowerLoadOutcome = {readonly kind: 'CANCELLED'} | {readonly kind: 'LOADED'; readonly snapshot: MspPowerConfigurationSnapshot} | {readonly kind: 'REJECTED'; readonly reason: PowerBlockReason} | {readonly kind: 'SESSION_ENDED'} | {readonly kind: 'FAILED'; readonly error: unknown};
 export type PowerSaveOutcome = {readonly kind: 'NO_CHANGES'; readonly snapshot: MspPowerConfigurationSnapshot} | {readonly kind: 'SAVED_VERIFIED'; readonly snapshot: MspPowerConfigurationSnapshot} | {readonly kind: 'SAVED_UNVERIFIED'; readonly error: unknown} | {readonly kind: 'REJECTED'; readonly reason: PowerBlockReason} | {readonly kind: 'UNCONFIRMED'; readonly stage: PowerSaveStage; readonly confirmedStages: readonly PowerSaveStage[]}
   /** U-R1. At least one RAM write was ACKNOWLEDGED and the sequence then
    *  stopped before EEPROM was acknowledged. Nothing is persisted, but
@@ -30,7 +30,47 @@ function errorCode(error: unknown): string | undefined {return error !== null &&
 export class PowerConfigurationController {
   private readonly coordinator: PowerSessionCoordinator; private readonly appStateOwner: PowerAppStateOwner; private readonly isMotorTestActive: (sessionId: string) => boolean; private readonly boxIds = new Map<string, {client: PowerClient; acquisition: BoxIdsAcquisition}>();
   constructor(options: PowerConfigurationControllerOptions = {}) {this.coordinator = options.coordinator ?? mspSessionCoordinator; this.appStateOwner = options.appStateOwner ?? setupAppStateTelemetryOwner; this.isMotorTestActive = options.isMotorTestActive ?? isMotorTestSessionActive;}
-  async load(key: SetupUiSessionKey): Promise<PowerLoadOutcome> {const captured = this.capture(key); if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason}; const {client, scheduler, epoch} = captured; let interlock; try {interlock = acquireMotorConfigurationInterlock(client);} catch (error) {return error instanceof MotorConfigurationTransactionInProgressError ? {kind: 'REJECTED', reason: 'CONFIGURATION_BUSY'} : {kind: 'FAILED', error};} try {const result = await this.operations(key.sessionId, client, scheduler).execute<MspPowerConfigurationSnapshot>({id: `power:load:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION', validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PowerPreflightError('LINK_RECOVERING')}, execute: async requester => {this.assertLive(key, client, epoch); return this.readSnapshot(requester, captured.apiMinor);}}); if (result.status === 'SUCCEEDED') return {kind: 'LOADED', snapshot: rememberConfigurationSession(result.result, key)}; if (result.status === 'SESSION_ENDED' || result.status === 'OUTCOME_UNKNOWN') return {kind: 'SESSION_ENDED'}; return result.error instanceof PowerPreflightError ? {kind: 'REJECTED', reason: result.error.reason} : {kind: 'FAILED', error: result.error};} finally {interlock.release();}}
+  async load(key: SetupUiSessionKey, signal?: AbortSignal): Promise<PowerLoadOutcome> {
+    if (signal?.aborted) return {kind: 'CANCELLED'};
+    const captured = this.capture(key);
+    if ('reason' in captured) return {kind: 'REJECTED', reason: captured.reason};
+    const {client, scheduler, epoch} = captured;
+    const check = () => {
+      if (signal?.aborted) throw new Error('Power screen read cancelled');
+      this.assertLive(key, client, epoch);
+    };
+    let interlock;
+    try {
+      interlock = await acquireConfigurationReadInterlock(client, check);
+      check();
+      const result = await this.operations(key.sessionId, client, scheduler).execute<MspPowerConfigurationSnapshot>({
+        id: `power:load:${key.sessionId}:${key.generation}`,
+        sessionEffect: 'KEEP_SESSION',
+        validate: context => context.clientState === 'READY'
+          ? {allowed: true}
+          : {allowed: false, error: new PowerPreflightError('LINK_RECOVERING')},
+        execute: requester => this.readSnapshot({
+          request: async (command, payload, options) => {
+            check();
+            const frame = await requester.request(command, payload, {...options, beforeFirstDispatch: check});
+            check();
+            return frame;
+          },
+        }, captured.apiMinor),
+      });
+      if (signal?.aborted) return {kind: 'CANCELLED'};
+      if (result.status === 'SUCCEEDED') return {kind: 'LOADED', snapshot: rememberConfigurationSession(result.result, key)};
+      if (result.status === 'SESSION_ENDED' || result.status === 'OUTCOME_UNKNOWN') return {kind: 'SESSION_ENDED'};
+      return result.error instanceof PowerPreflightError
+        ? {kind: 'REJECTED', reason: result.error.reason}
+        : {kind: 'FAILED', error: result.error};
+    } catch (error) {
+      if (signal?.aborted) return {kind: 'CANCELLED'};
+      return error instanceof PowerPreflightError ? {kind: 'REJECTED', reason: error.reason} : {kind: 'FAILED', error};
+    } finally {
+      interlock?.release();
+    }
+  }
   async save(key: SetupUiSessionKey, original: MspPowerConfigurationSnapshot, draft: PowerConfigurationDraft): Promise<PowerSaveOutcome> {
     /* SESSION-BOUND DRAFT OWNERSHIP.
        FIRST, before the no-op check, before capture(), before any wire

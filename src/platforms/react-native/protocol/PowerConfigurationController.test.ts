@@ -1,3 +1,4 @@
+import {acquireMotorConfigurationInterlock} from './motorConfigurationInterlock';
 import type {MspRequestOptions} from '../../../core/protocol/mspClient'; import type {MspFrame} from '../../../core/protocol/mspTypes'; import type {MspTelemetryScheduler} from '../../../core/protocol/telemetry'; import {MSP_BATTERY_CONFIG, MSP_BOXIDS, MSP_CURRENT_METER_CONFIG, MSP_EEPROM_WRITE, MSP_SET_BATTERY_CONFIG, MSP_STATUS_EX, MSP_VOLTAGE_METER_CONFIG} from '../../../core/protocol/msp/commands/mspCommands'; import {createPowerConfigurationDraft} from '../../../core/state/powerConfigurationModel'; import type {MspPowerConfigurationSnapshot} from '../../../core/protocol/msp/decoding/decodePowerConfiguration'; import type {MspIdentificationState} from './MspSessionCoordinator'; import {PowerConfigurationController, type PowerSessionCoordinator} from './PowerConfigurationController';
 type Script = {payload: Uint8Array} | {reject: unknown}; const EMPTY = new Uint8Array(0); const key = {sessionId: 'power-fc', generation: 2} as const;
 class FakeClient {readonly calls: Array<{command: number; payload: Uint8Array; options: MspRequestOptions}> = []; private readonly scripts = new Map<number, Script[]>(); getEpoch() {return 1;} enqueue(command: number, ...scripts: Script[]) {this.scripts.set(command, [...(this.scripts.get(command) ?? []), ...scripts]);} async request(command: number, payload: Uint8Array, options: MspRequestOptions): Promise<MspFrame> {this.calls.push({command, payload, options}); const script = this.scripts.get(command)?.shift(); if (script !== undefined && 'reject' in script) throw script.reject; return {protocolVersion: 'v1', wireFormat: options.wireFormat, direction: 'response', command, flags: 0, payload: script?.payload ?? EMPTY};}}
@@ -14,4 +15,58 @@ it('stops at EEPROM if the board arms after the acknowledged battery change', as
   const result = await h.controller.save(key, before, {...createPowerConfigurationDraft(before), capacityMah: 1800});
   expect(result).toMatchObject({kind: 'PARTIAL_UNPERSISTED', confirmedStages: [{group: 'BATTERY_CONFIG'}], failedStage: {group: 'EEPROM'}, definitelyNotSent: true});
   expect(h.client.calls.map(call => call.command)).not.toContain(MSP_EEPROM_WRITE);
+});
+
+describe('foreground Power reads while Setup still owns the read interlock', () => {
+  it('finishes the first Power read once Setup releases its lease, without manual retry', async () => {
+    const h = harness();
+    const setup = acquireMotorConfigurationInterlock(h.client);
+    enqueueSnapshot(h.client);
+    const power = h.controller.load(key);
+    expect(h.client.calls).toHaveLength(0);
+    setup.release();
+    await expect(power).resolves.toMatchObject({kind: 'LOADED', snapshot: {battery: {capacityMah: 1500}}});
+    expect(h.client.calls.map(c => c.command)).toEqual([
+      MSP_BATTERY_CONFIG, MSP_VOLTAGE_METER_CONFIG, MSP_CURRENT_METER_CONFIG,
+    ]);
+  });
+
+  it('withdraws the waiting Power read when its screen closes', async () => {
+    const h = harness();
+    const setup = acquireMotorConfigurationInterlock(h.client);
+    const visible = new AbortController();
+    const power = h.controller.load(key, visible.signal);
+    visible.abort();
+    setup.release();
+    await expect(power).resolves.toEqual({kind: 'CANCELLED'});
+    expect(h.client.calls).toHaveLength(0);
+  });
+
+  it('stops the remaining Power reads if the first response arrives after blur', async () => {
+    const h = harness();
+    enqueueSnapshot(h.client);
+    const visible = new AbortController();
+    const request = h.client.request.bind(h.client);
+    jest.spyOn(h.client, 'request').mockImplementationOnce(async (...input) => {
+      const frame = await request(...input);
+      visible.abort();
+      return frame;
+    });
+    await expect(h.controller.load(key, visible.signal)).resolves.toEqual({kind: 'CANCELLED'});
+    expect(h.client.calls.map(c => c.command)).toEqual([MSP_BATTERY_CONFIG]);
+  });
+
+  it('still rejects a competing write immediately and sends no commands', async () => {
+    const h = harness();
+    const snapshot = await original(h);
+    const setup = acquireMotorConfigurationInterlock(h.client);
+    const before = h.client.calls.length;
+    try {
+      await expect(h.controller.save(key, snapshot, {...createPowerConfigurationDraft(snapshot), capacityMah: 1800}))
+        .resolves.toEqual({kind: 'REJECTED', reason: 'CONFIGURATION_BUSY'});
+      expect(h.client.calls).toHaveLength(before);
+    } finally {
+      setup.release();
+    }
+  });
 });
