@@ -11,7 +11,7 @@ import {
 } from './MspSessionCoordinator';
 import { setupAppStateTelemetryOwner } from './setupAppStateTelemetryOwner';
 import {
-  acquireConfigurationReadInterlock,
+  configurationBusyUntil,
   acquireMotorConfigurationInterlock,
 } from './motorConfigurationInterlock';
 import { isMotorTestSessionActive } from './motorTestCapability';
@@ -24,6 +24,7 @@ import {
 import type { PowerSessionCoordinator } from './PowerConfigurationController';
 
 const EMPTY = new Uint8Array();
+const YIELD_INSPECTION = new Error('Yield passive inspection to configuration');
 const SECTIONS: Readonly<Record<string, MainTabKey>> = {
   adoption: 'SETUP',
   ports: 'PORTS',
@@ -256,27 +257,26 @@ export class BetaflightClockRecovery {
     };
   }
 
+  private current(capture: Capture, visible: () => boolean) {
+    const now = this.capture(capture.key, visible);
+    if (
+      now.client !== capture.client ||
+      now.epoch !== capture.epoch ||
+      now.target !== capture.target ||
+      now.minor !== capture.minor
+    )
+      fail(CHANGED);
+  }
+
   private async run<T>(
     capture: Capture,
     visible: () => boolean,
-    reading: boolean,
     work: (check: () => void) => Promise<T>,
   ): Promise<T> {
     const { key, client, scheduler } = capture;
-    const check = () => {
-      const now = this.capture(key, visible);
-      if (
-        now.client !== client ||
-        now.epoch !== capture.epoch ||
-        now.target !== capture.target ||
-        now.minor !== capture.minor
-      )
-        fail(CHANGED);
-    };
+    const check = () => this.current(capture, visible);
     check();
-    const lease = reading
-      ? await acquireConfigurationReadInterlock(client, check)
-      : acquireMotorConfigurationInterlock(client);
+    const lease = acquireMotorConfigurationInterlock(client);
     try {
       const flow = createMspOperationCoordinator(
         client,
@@ -321,6 +321,7 @@ export class BetaflightClockRecovery {
   ): Promise<BetaflightClockTicket | undefined> {
     if (!visible() || (tab !== 'SETUP' && !this.env.hasRecord(tab))) return;
     const c = this.capture(key, visible);
+    if (![46, 47, 48].includes(c.minor)) return;
     // A clean, already reviewed Setup has no recovery panel. Do not take the
     // configuration interlock for a redundant UID read: the next tab may
     // need that link for its first load. This hint never admits a write.
@@ -333,41 +334,63 @@ export class BetaflightClockRecovery {
       this.env.owner(c.client) === previous.uid
     )
       return;
-    return this.run(c, visible, true, async check => {
-      const record = await this.env.read(c.client, check, tab === 'SETUP');
-      if (!record || SECTIONS[record.section] !== tab) return;
-      let stage: BetaflightClockTicket['stage'] = 'UNSUPPORTED';
-      if (c.target && [46, 47, 48].includes(c.minor)) {
-        try {
-          stage = await this.env.locked(
-            c.client,
-            record.section,
-            record.token,
-            async ({ uid, requester }) => {
-              const firmware = await firmwareName(requester, c.minor, check);
-              await clockState(requester, check);
-              const a = this.anchors.get(record.token);
-              return a?.uid === uid &&
-                a.target === c.target &&
-                a.firmware === firmware
-                ? 'VERIFY'
-                : 'PREPARE';
-            },
-            check,
-          );
-        } catch {
-          check();
-        }
+    const check = () => {
+      this.current(c, visible);
+      if (configurationBusyUntil(c.client)) throw YIELD_INSPECTION;
+    };
+    // These reads use the MSP FIFO and still validate the journal under its
+    // board lock. They must not acquire the configuration interlock or pause
+    // telemetry: a different page can start loading before a reply arrives.
+    for (;;) {
+      this.current(c, visible);
+      const busy = configurationBusyUntil(c.client);
+      if (busy) {
+        await busy;
+        continue;
       }
-      const ticket = Object.freeze({
-        section: record.section,
-        token: record.token,
-        tab,
-        stage,
-      });
-      this.tickets.set(ticket, c);
-      return ticket;
-    });
+      try {
+        check();
+
+        const record = await this.env.read(c.client, check, tab === 'SETUP');
+        check();
+        if (!record || SECTIONS[record.section] !== tab) return;
+        let stage: BetaflightClockTicket['stage'] = 'UNSUPPORTED';
+        if (c.target) {
+          try {
+            stage = await this.env.locked(
+              c.client,
+              record.section,
+              record.token,
+              async ({ uid, requester }) => {
+                const firmware = await firmwareName(requester, c.minor, check);
+                await clockState(requester, check);
+                const a = this.anchors.get(record.token);
+                return a?.uid === uid &&
+                  a.target === c.target &&
+                  a.firmware === firmware
+                  ? 'VERIFY'
+                  : 'PREPARE';
+              },
+              check,
+            );
+          } catch (error) {
+            if (error === YIELD_INSPECTION) throw error;
+            check();
+          }
+        }
+        const ticket = Object.freeze({
+          section: record.section,
+          token: record.token,
+          tab,
+          stage,
+        });
+        check();
+        this.tickets.set(ticket, c);
+        return ticket;
+      } catch (error) {
+        if (error !== YIELD_INSPECTION) throw error;
+      }
+    }
   }
 
   private getTicket(
@@ -433,7 +456,7 @@ export class BetaflightClockRecovery {
     visible: () => boolean,
   ): Promise<void> {
     const c = this.getTicket(key, ticket, 'PREPARE');
-    await this.run(c, visible, false, check =>
+    await this.run(c, visible, check =>
       this.env.locked(
         c.client,
         ticket.section,
@@ -492,7 +515,7 @@ export class BetaflightClockRecovery {
     visible: () => boolean,
   ): Promise<void> {
     const c = this.getTicket(key, ticket, 'VERIFY');
-    const verifiedUid = await this.run(c, visible, false, check =>
+    const verifiedUid = await this.run(c, visible, check =>
       this.env.locked(
         c.client,
         ticket.section,

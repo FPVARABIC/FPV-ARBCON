@@ -19,7 +19,16 @@ from pathlib import Path
 from playwright.async_api import async_playwright, expect
 
 web = importlib.import_module("verify-inav-web")
-GPS_CONFIG, SERIAL_CONFIG, RAW_GPS = 132, 0x1009, 106
+GPS_CONFIG, SERIAL_CONFIG, RAW_GPS, COMP_GPS = 132, 0x1009, 106, 107
+# MspSessionCoordinator registers battery (3s) and controller status (8s)
+# for the identified Betaflight session, independently of the visible GPS tab.
+SESSION_BATTERY_STATE, SESSION_FC_STATUS = 130, 150
+
+
+def assert_map_reads(commands):
+    assert {COMP_GPS, GPS_CONFIG, SERIAL_CONFIG}.isdisjoint(commands), commands
+    assert commands.count(RAW_GPS) >= 3, commands
+    assert set(commands) <= {RAW_GPS, SESSION_BATTERY_STATE, SESSION_FC_STATUS}, commands
 
 
 async def check(page, url, restart):
@@ -53,7 +62,7 @@ async def check(page, url, restart):
             await asyncio.sleep(.025)
         seen = wire.commands[mark:]
         result["reads_after_map_opened"] = seen
-        assert seen.count(RAW_GPS) >= 3 and set(seen) == {RAW_GPS}, seen
+        assert_map_reads(seen)
         mark = len(wire.commands)
         await by_id("location-section-back").click()
         toggle = by_id("gps-enable")
@@ -94,7 +103,7 @@ async def check(page, url, restart):
         result["navigation_requests_after_edit"] = reads
         # The current tab's telemetry can be in flight as the operator switches.
         # The final route transition can re-identify the connection.
-        assert set(reads) <= {1, 2, 3, 4, 36, 101, 106, 107, 108, 120, 132, 150, 164, 4105}, reads
+        assert set(reads) <= {1, 2, 3, 4, 36, 101, 106, 107, 108, 120, SESSION_BATTERY_STATE, 132, 150, 164, 4105}, reads
         await by_id("start-configure").click()
         await by_id("main-rail-GPS").click()
         await expect(toggle).to_have_attribute("aria-checked", initial)

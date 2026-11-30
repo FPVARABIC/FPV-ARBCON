@@ -31,6 +31,12 @@ export function isMotorConfigurationTransactionActive(
   return ACTIVE_CLIENTS.has(client as object);
 }
 
+// A passive status probe can yield without taking ownership or keeping a
+// foreground editor from starting. The promise represents this lease only.
+export function configurationBusyUntil(client: MspRequester): Promise<void> | undefined {
+  return ACTIVE_CLIENTS.get(client);
+}
+
 export function acquireMotorConfigurationInterlock(
   client: MspRequester,
 ): MotorConfigurationInterlockLease {

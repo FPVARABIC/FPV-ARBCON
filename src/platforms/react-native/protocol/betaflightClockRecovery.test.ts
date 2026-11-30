@@ -1,3 +1,7 @@
+import {
+  acquireMotorConfigurationInterlock,
+  isMotorConfigurationTransactionActive,
+} from './motorConfigurationInterlock';
 import { BetaflightClockRecovery } from './betaflightClockRecovery';
 import type { MspRequester } from '../../../core';
 import type { MspRequestOptions } from '../../../core/protocol/mspClient';
@@ -153,6 +157,7 @@ function fixture() {
   };
   return {
     state,
+    client: () => client,
     service,
     key,
     wire,
@@ -292,4 +297,73 @@ it('skips passive Setup reads only for the clean UID in the verified physical se
   h.reconnect();
   await h.service.inspect(h.key(), 'SETUP', h.visible);
   expect(h.reads).toHaveBeenCalledTimes(5);
+});
+
+it.each([99, 254])(
+  'does not touch the link for an unsupported MSP 1.%i',
+  async minor => {
+    const h = fixture();
+    h.state.minor = minor;
+    await expect(
+      h.service.inspect(h.key(), 'SETUP', h.visible),
+    ).resolves.toBeUndefined();
+    expect(h.reads).not.toHaveBeenCalled();
+    expect(h.wire).toEqual([]);
+  },
+);
+
+it('a delayed first-use banner read cannot block a new foreground editor or follow it with stale probes', async () => {
+  const h = fixture();
+  let started!: () => void, finish!: () => void;
+  const reading = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  const delayed = new Promise<void>(resolve => {
+    finish = resolve;
+  });
+  h.reads.mockImplementationOnce(async () => {
+    started();
+    await delayed;
+    return { section: 'adoption', token: 'tx' };
+  });
+  const previous = h.service.inspect(h.key(), 'SETUP', h.visible);
+  await reading;
+  expect(isMotorConfigurationTransactionActive(h.client())).toBe(false);
+  const foreground = acquireMotorConfigurationInterlock(h.client());
+  try {
+    h.state.visible = false;
+    finish();
+    await expect(previous).rejects.toThrow('تغيّرت الجلسة');
+    expect(h.wire).toEqual([]);
+  } finally {
+    foreground.release();
+  }
+});
+
+it('a still-visible passive read yields to the foreground and retries once it releases the client', async () => {
+  const h = fixture();
+  let started!: () => void, finish!: () => void;
+  const reading = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  const delayed = new Promise<void>(resolve => {
+    finish = resolve;
+  });
+  h.reads.mockImplementationOnce(async () => {
+    started();
+    await delayed;
+    return { section: 'adoption', token: 'tx' };
+  });
+  const inspection = h.service.inspect(h.key(), 'SETUP', h.visible);
+  await reading;
+  const edit = acquireMotorConfigurationInterlock(h.client());
+  finish();
+  // Let the first read observe the foreground lease and unwind its board lock.
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(h.reads).toHaveBeenCalledTimes(1);
+  expect(h.wire).toEqual([]);
+  edit.release();
+  expect((await inspection)?.stage).toBe('PREPARE');
+  expect(h.reads).toHaveBeenCalledTimes(2);
+  expect(h.wire).toEqual([3, 187, 247]);
 });
