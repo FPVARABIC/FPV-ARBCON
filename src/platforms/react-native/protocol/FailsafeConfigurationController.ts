@@ -115,6 +115,7 @@ export class FailsafeConfigurationController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<{snapshot?: MspFailsafeSnapshot; readbackError?: unknown}>({
+        writesConfiguration: 'failsafe',
         id: `failsafe:save:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION', validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new FailsafePreflightError('LINK_RECOVERING')},
         execute: async requester => {
           this.assertLive(key, client, epoch); const fresh = await this.readSnapshot(requester); if (!failsafeSnapshotsEqual(fresh, original)) throw new FailsafePreflightError('STALE_BASE');

@@ -61,10 +61,31 @@ async def open_editor(stack, context, url, port, uid, init_script=None):
     if init_script:
         await page.add_init_script(init_script)
     await page.goto(url)
+    await connect_editor(page)
+    return page, bridge
+
+
+async def connect_editor(page):
     await page.get_by_test_id('start-configure').click()
     await page.get_by_test_id('main-rail-CONFIGURATIONS').click()
     await page.get_by_test_id(NAME).wait_for()
-    return page, bridge
+
+
+async def confirm_cold_start(page, wire, restart):
+    # In a new profile no previously persisted state is known. Exercise the
+    # real editor's enrollment from a live timer, a new boot and the same UID.
+    field = page.get_by_test_id(NAME)
+    await expect(field).not_to_be_editable()
+    assert 0x203a in wire.commands, ('missing INAV boot timer observation', wire.commands)
+    assert wire.writes_since() == []
+    await page.get_by_test_id('main-rail-SETUP').click()
+    await page.get_by_test_id('family-disconnect').click()
+    await page.get_by_test_id('start-configure').wait_for()
+    restart(wire.port)
+    mark = len(wire.commands)
+    await connect_editor(page)
+    assert 0x203a in wire.commands[mark:], ('missing boot timer after cold restart', wire.commands[mark:])
+    assert wire.writes_since(mark) == []
 
 
 async def enter_name(page, value):
@@ -74,9 +95,11 @@ async def enter_name(page, value):
     await field.press_sequentially(value, delay=25)
 
 
-async def check_tabs(context, url, port):
+async def check_tabs(context, url, port, restart):
     async with AsyncExitStack() as stack:
         owner, wire_a = await open_editor(stack, context, url, port, UID_A)
+        await confirm_cold_start(owner, wire_a, restart)
+        await expect(owner.get_by_test_id(NAME)).to_be_editable()
         peer, wire_peer = await open_editor(stack, context, url, port + 10, UID_A)
         await enter_name(peer, 'OtherTab')
         await expect(peer.get_by_test_id(GENERAL + '-bar-save')).to_be_visible()
@@ -112,6 +135,8 @@ async def check_tabs(context, url, port):
         await wire_peer.close()
         await peer.close()
         peer, wire_b = await open_editor(stack, context, url, port + 10, UID_B)
+        await confirm_cold_start(peer, wire_b, restart)
+        await expect(peer.get_by_test_id(NAME)).to_be_editable()
         await enter_name(peer, 'Independent')
         await peer.get_by_test_id(GENERAL + '-bar-save').click()
         await expect(peer.get_by_test_id(GENERAL + '-message')).to_contain_text('حُفظت القيم')
@@ -128,21 +153,25 @@ async def check_tabs(context, url, port):
                           'board_A_pending_after_B_save': True}), flush=True)
 
 
-async def check_fault(context, url, port, name, uid, script):
+async def check_fault(context, url, port, restart, name, uid, script):
     async with AsyncExitStack() as stack:
         page, wire = await open_editor(stack, context, url, port, uid, script)
+        if name == 'write quota exhausted':
+            await confirm_cold_start(page, wire, restart)
+            assert await page.evaluate('window.quotaSetCalls > 0'), 'the quota fault was not exercised'
         field = page.get_by_test_id(NAME)
         if await field.is_editable():
             # Older builds permitted this ordinary action with no identity or journal.
             await enter_name(page, 'Check ' + name[:7])
             await page.get_by_test_id(GENERAL + '-bar-save').click()
-        await page.get_by_test_id(GENERAL + '-message').wait_for()
+        reason = 'معرّف اللوحة' if name == 'unknown UID' else 'سجل الحفظ'
+        await expect(page.get_by_test_id(GENERAL + '-message')).to_contain_text(reason)
         assert wire.writes_since() == [], (name, wire.writes_since())
         await expect(field).not_to_be_editable()
         print(json.dumps({'case': name, 'status': 'PASS', 'set_or_eeprom': []}), flush=True)
 
 
-async def verify(args, url):
+async def verify(args, url, restart, started):
     async with async_playwright() as pw, AsyncExitStack() as stack:
         browser = await pw.chromium.launch(executable_path=args.chromium,
                                            args=['--no-sandbox', '--disable-dev-shm-usage'])
@@ -158,13 +187,17 @@ async def verify(args, url):
             ('web locks unavailable', check_fault, ['web locks unavailable', UID_A,
                  'Object.defineProperty(navigator, "locks", {value: undefined});']),
             ('write quota exhausted', check_fault, ['write quota exhausted', UID_A,
-                 'Storage.prototype.setItem = function(){throw new DOMException("full","QuotaExceededError")};']),
+                 'window.quotaSetCalls = 0; Storage.prototype.setItem = function(){window.quotaSetCalls++;throw new DOMException("full","QuotaExceededError")};']),
         ]
         for name, test, extra in cases:
             context = await browser.new_context(viewport={'width': 1366, 'height': 768}, locale='ar')
             context.set_default_timeout(8000)
             try:
-                await test(context, url, args.port, *extra)
+                if name in ('tabs', 'write quota exhausted'):
+                    # An eight-second first sample is distinguishable from the
+                    # timer immediately after a real restart on the same EEPROM.
+                    await asyncio.sleep(max(0, 8 - (perf_counter() - started[args.port])))
+                await test(context, url, args.port, restart, *extra)
             except Exception as error:
                 failures.append(name)
                 print(json.dumps({'case': name, 'status': 'FAIL', 'error': str(error)}, ensure_ascii=False), flush=True)
@@ -184,21 +217,34 @@ def main():
     if not (args.dist / 'index.html').is_file():
         cli.error('Build the production web bundle first.')
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        processes = {}
+        started = {}
+
+        def stop(port):
+            process = processes.pop(port, None)
+            if process is not None:
+                process.kill()
+                process.wait(timeout=5)
+
+        def restart(port):
+            stop(port)
+            folder = Path(temp) / str(port)
+            folder.mkdir(exist_ok=True)
+            processes[port] = subprocess.Popen([str(args.inav.resolve()), f'--tcpbaseport={port}',
+                                                f'--path={folder / "eeprom.bin"}'], cwd=folder,
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            started[port] = perf_counter()
+
         for port in [args.port, args.port + 10]:
             with socket.socket() as probe:
                 probe.bind(('127.0.0.1', port))
-            folder = Path(temp) / str(port)
-            folder.mkdir()
-            process = subprocess.Popen([str(args.inav.resolve()), f'--tcpbaseport={port}',
-                                        f'--path={folder / "eeprom.bin"}'], cwd=folder,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            stack.callback(process.wait, 5)
-            stack.callback(process.kill)
+            restart(port)
+            stack.callback(stop, port)
         handler = partial(existing.QuietHandler, directory=str(args.dist.resolve()))
         server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/'))
+        asyncio.run(verify(args, f'http://127.0.0.1:{server.server_port}/', restart, started))
 
 
 if __name__ == '__main__':

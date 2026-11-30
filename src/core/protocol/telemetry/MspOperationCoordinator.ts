@@ -277,7 +277,10 @@ class MspOperationCoordinatorImpl implements MspOperationCoordinator {
     let result: TResult;
     try {
       this.phase = 'AWAITING_CONFIRMATION';
-      result = await operation.execute(this.requester);
+      const fence = this.requester.configurationWriteFence;
+      result = operation.writesConfiguration && fence
+        ? await fence.run(operation.writesConfiguration, requester => operation.execute(requester))
+        : await operation.execute(this.requester);
     } catch (error) {
       // Step 9.
       const postFailure = this.sessionSource.captureCurrent();

@@ -259,6 +259,7 @@ export class VtxConfigurationController {
         client,
         scheduler,
       ).execute<{ snapshot?: MspVtxSnapshot; readbackError?: unknown }>({
+        writesConfiguration: 'vtx',
         id: `vtx:save:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>

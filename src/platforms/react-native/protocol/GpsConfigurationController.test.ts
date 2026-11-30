@@ -1,4 +1,7 @@
-import type { MspRequestOptions } from '../../../core/protocol/mspClient';
+import { MspClient, type MspRequestOptions } from '../../../core/protocol/mspClient';
+import { createMspStreamParser } from '../../../core/protocol/mspStreamParser';
+import { FakeMspTransport } from '../../../core/protocol/__testUtils__/mspFakeTransport';
+import { buildMspFrameBytes } from '../../../core/protocol/__testUtils__/mspFixtures';
 import type { MspFrame } from '../../../core/protocol/mspTypes';
 import type { MspTelemetryScheduler } from '../../../core/protocol/telemetry';
 import {
@@ -225,6 +228,79 @@ describe('GpsConfigurationController', () => {
     expect(snapshot.configuration).toEqual(originalConfig);
     expect(snapshot.ports[0].identifier).toBe(5);
     expect(h.telemetry.acquirePauseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['late feature response', MSP_FEATURE_CONFIG, false],
+    ['late GPS configuration response', MSP_GPS_CONFIG, false],
+    ['initial feature read queued behind another request', 106, false],
+    ['status reopened before the previous response', MSP_FEATURE_CONFIG, true],
+  ] as const)('retires a hidden GPS status load at the wire: %s', async (_description, held, immediateReopen) => {
+    const wire = new FakeMspTransport();
+    const client = new MspClient(wire, key.sessionId);
+    const parser = createMspStreamParser();
+    const sent: number[] = [];
+    let releaseReply!: () => void;
+    let queued!: () => void;
+    const firstLoadRequest = new Promise<void>(resolve => { queued = resolve; });
+    const request = client.request.bind(client);
+    jest.spyOn(client, 'request').mockImplementation((command, payload, options) => {
+      const reply = request(command, payload, options);
+      if (command === MSP_FEATURE_CONFIG) queued();
+      return reply;
+    });
+    let reached!: () => void;
+    const reachedHold = new Promise<void>(resolve => { reached = resolve; });
+    jest.spyOn(wire, 'writeBytes').mockImplementation(async bytes => {
+      const event = parser.ingest(bytes).events[0];
+      if (event?.type !== 'FRAME') throw new Error('Invalid request frame');
+      const {command, wireFormat} = event.frame;
+      sent.push(command);
+      const payload = command === MSP_FEATURE_CONFIG ? featurePayload(128)
+        : command === MSP_GPS_CONFIG ? encodeGpsConfiguration(originalConfig)
+        : command === MSP2_COMMON_SERIAL_CONFIG ? encodeSerialPorts(ports) : EMPTY;
+      const reply = () => wire.emitData(buildMspFrameBytes(command, payload, {wireFormat, direction: 'response'}));
+      if (command === held && !releaseReply) {
+        releaseReply = reply;
+        reached();
+      } else {
+        await Promise.resolve();
+        reply();
+      }
+    });
+    const telemetry = scheduler();
+    const controller = new GpsConfigurationController({
+      coordinator: {
+        getActiveMspClient: () => client,
+        getSessionKey: () => key,
+        getIdentificationState: () => identification(),
+        getOwnershipState: () => 'ACTIVE',
+        getMspRecoveryState: () => 'READY',
+        getTelemetryScheduler: () => telemetry,
+      },
+      appStateOwner: {getPhase: () => 'ACTIVE'},
+      isMotorTestActive: () => false,
+    });
+    const section = new AbortController();
+    try {
+      const prior = held === 106 ? client.request(held, EMPTY, {wireFormat: 'v1'}) : undefined;
+      const loading = controller.load(key, section.signal);
+      await Promise.all([reachedHold, firstLoadRequest]);
+      const beforeLeaving = sent.slice();
+      section.abort();
+      const reopen = () => controller.load(key, new AbortController().signal);
+      const pendingReopen = immediateReopen ? reopen() : undefined;
+      releaseReply();
+      await prior;
+      const abandoned = await loading;
+      if (!immediateReopen) expect(sent.slice(beforeLeaving.length)).toEqual([]);
+      const accepted = await (pendingReopen ?? reopen());
+      expect(sent).toEqual([...beforeLeaving, MSP_FEATURE_CONFIG, MSP_GPS_CONFIG, MSP2_COMMON_SERIAL_CONFIG]);
+      expect(abandoned.kind).toBe('CANCELLED');
+      expect(accepted.kind).toBe('LOADED');
+    } finally {
+      client.dispose();
+    }
   });
 
   it('fails closed for another firmware family and an active motor test', async () => {

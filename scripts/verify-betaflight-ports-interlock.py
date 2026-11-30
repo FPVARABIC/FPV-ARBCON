@@ -55,7 +55,7 @@ ARM_AFTER_SERIAL_SET = """() => {
 }"""
 
 
-async def check_ports(page, bridge, url):
+async def check_ports(page, bridge, url, restart):
     for name, callback in [('openSerial', bridge.open), ('sendSerial', bridge.send), ('closeSerial', bridge.close)]:
         await page.expose_function(name, callback)
     await page.add_init_script(existing.WEB_SERIAL)
@@ -63,6 +63,7 @@ async def check_ports(page, bridge, url):
     await page.evaluate(ARM_AFTER_SERIAL_SET)
     by_id = page.get_by_test_id
     await by_id('start-configure').click()
+    await existing.qualify_new_betaflight_board(page, bridge, restart)
     await by_id('main-rail-PORTS').click()
     card = page.locator('[data-testid^="ports-card-toggle-"]').nth(1)
     await card.wait_for()
@@ -92,8 +93,15 @@ async def run(args):
     handler = partial(existing.QuietHandler, directory=args.dist.resolve())
     with tempfile.TemporaryDirectory() as state, ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        process = subprocess.Popen([str(args.betaflight.resolve())], cwd=state,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def start():
+            return subprocess.Popen([str(args.betaflight.resolve())], cwd=state,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = start()
+        def restart():
+            nonlocal process
+            process.terminate()
+            process.wait(10)
+            process = start()
         try:
             async with async_playwright() as playwright:
                 browser = await playwright.chromium.launch(executable_path=str(args.chromium.resolve()),
@@ -101,7 +109,7 @@ async def run(args):
                 page = await browser.new_page(viewport={'width': 1440, 'height': 900}, locale='ar')
                 bridge = existing.PortBridge(page, 5761)
                 try:
-                    await check_ports(page, bridge, f'http://127.0.0.1:{server.server_port}/')
+                    await check_ports(page, bridge, f'http://127.0.0.1:{server.server_port}/', restart)
                 finally:
                     await bridge.close()
                     await browser.close()

@@ -3,6 +3,7 @@ import type {NavigationContainerRef} from '@react-navigation/native';
 
 import type {RootStackParamList} from './types';
 import {goBackWithinLocation} from './useLocationSectionBack.web';
+import {requestWorkspaceExit} from './useWorkspaceBrowserBack';
 import {dismissWebAlertOnBack} from '../platforms/web/webAlert';
 
 /**
@@ -45,9 +46,11 @@ export function useBrowserBackIntegration(
         // Consume this Back inside the app, and put an entry back so the
         // next Back has something to consume too.
         if (!dismissWebAlertOnBack()) {
-          const withinSection =
-            navigation.getCurrentRoute()?.name === 'Setup' && goBackWithinLocation();
-          if (!withinSection) navigation.goBack();
+          if (navigation.getCurrentRoute()?.name === 'Setup') {
+            if (!goBackWithinLocation()) requestWorkspaceExit(() => navigation.goBack());
+          } else {
+            navigation.goBack();
+          }
         }
         window.history.pushState(null, '', window.location.href);
       }

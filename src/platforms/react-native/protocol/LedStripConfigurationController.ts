@@ -584,6 +584,7 @@ export class LedStripConfigurationController {
       const result = await this.operations(key.sessionId, client, scheduler).execute<
         LedStripSaveOutcome
       >({
+        writesConfiguration: 'ledStrip',
         id: `ledStrip:save:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>

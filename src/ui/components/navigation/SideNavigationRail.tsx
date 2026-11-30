@@ -92,9 +92,11 @@ export default function SideNavigationRail({
           return (
             <Pressable
               key={tab.key}
+              nativeID={`workspace-tab-${tab.key}`}
               onPress={() => onSelectTab(tab.key)}
               accessibilityRole="tab"
               accessibilityState={{ selected: isActive, disabled: false }}
+              aria-selected={isActive}
               style={state => {
                 const { pressed, hovered } = readInteraction(state);
                 return [

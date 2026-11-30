@@ -209,6 +209,29 @@ describe('CliScreen', () => {
     ReactTestRenderer.act(() => renderer.unmount());
   });
 
+  it('requires an explicit click to review a raw transaction and a separate confirmation before saving it', async () => {
+    const {cli} = harness();
+    jest.mocked(cli.begin).mockRejectedValueOnce(
+      Object.assign(new Error('معاملة سابقة'), {code: 'RAW_REVIEW_REQUIRED'}));
+    const {renderer} = await renderStarted(cli);
+    expect(cli.begin).toHaveBeenCalledTimes(1);
+    expect(cli.saveAndClose).not.toHaveBeenCalled();
+    await ReactTestRenderer.act(async () => {
+      await renderer.root.findByProps({testID: 'cli-start'}).props.onPress();
+    });
+    expect(cli.begin).toHaveBeenLastCalledWith(SESSION_KEY, true);
+    expect(renderer.root.findByProps({testID: 'cli-command-input'}).props.editable).toBe(false);
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    ReactTestRenderer.act(() => renderer.root.findByProps({testID: 'cli-save'}).props.onPress());
+    expect(cli.saveAndClose).not.toHaveBeenCalled();
+    await ReactTestRenderer.act(async () => {
+      alert.mock.calls[0]?.[2]?.[1]?.onPress?.();
+      await Promise.resolve();
+    });
+    expect(cli.saveAndClose).toHaveBeenCalledWith(true);
+    ReactTestRenderer.act(() => renderer.unmount());
+  });
+
   it('a dropped connection terminates the CLI state truthfully and frees the link', async () => {
     const { cli } = harness();
     const onBusy = jest.fn();

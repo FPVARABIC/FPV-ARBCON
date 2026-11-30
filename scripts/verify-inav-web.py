@@ -14,7 +14,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import perf_counter
 
-from playwright.async_api import TimeoutError as BrowserTimeout, async_playwright
+from playwright.async_api import TimeoutError as BrowserTimeout, async_playwright, expect
 
 # Only the serial port is substituted. The connection flow, parser, scheduler and all pages are production code.
 WEB_SERIAL = """
@@ -203,6 +203,58 @@ async def seed_local_sitl(port, waypoint_count=2):
     finally:
         writer.close()
         await writer.wait_closed()
+
+
+async def qualify_new_inav_board(page, wire, restart_simulator, *, warmup_seconds=8):
+    """Establish a cold-start baseline through the public editor in the same document."""
+    get = page.get_by_test_id
+    await asyncio.sleep(warmup_seconds)
+    first = len(wire.commands)
+    await get('main-rail-CONFIGURATIONS').click()
+    await get('inav-general-name').wait_for()
+    await get('inav-editor-configurations-message').wait_for()
+    assert 0x203a in wire.commands[first:], wire.commands[first:]
+    await get('main-rail-SETUP').click()
+    await get('family-disconnect').click()
+    await get('start-configure').wait_for()
+    restart_simulator()
+    await get('start-configure').click()
+    await get('main-rail-CONFIGURATIONS').click()
+    await get('inav-general-name').wait_for()
+    await expect(get('inav-general-name')).to_be_editable()
+    writes = {11, 35, 39, 0x1002, 0x100a, 250}
+    assert not writes.intersection(wire.commands[first:]), wire.commands[first:]
+
+
+async def qualify_new_betaflight_board(page, wire, restart_simulator, *, check_hot_reconnect=False):
+    """Exercise first-use admission on a real SITL process, retaining the same page/UID."""
+    get = page.get_by_test_id
+    first = len(wire.commands)
+    await get('bf-recovery-prepare').click()
+    await page.get_by_role('alertdialog').get_by_text('أوافق على التهيئة', exact=True).click()
+    await expect(get('bf-recovery-verify')).to_be_visible()
+    prepared = wire.commands[first:].copy()
+    assert 246 in prepared and 250 not in prepared, prepared
+
+    async def reconnect(cold):
+        await get('setup-chrome-disconnect').click()
+        await get('start-configure').wait_for()
+        if cold:
+            restart_simulator()
+        await get('start-configure').click()
+        await get('bf-recovery-verify').wait_for()
+
+    if check_hot_reconnect:
+        await reconnect(False)
+        await get('bf-recovery-verify').click()
+        await expect(get('bf-recovery-result')).not_to_be_empty()
+        await expect(get('bf-recovery-verify')).to_be_visible()
+    await reconnect(True)
+    await get('bf-recovery-verify').click()
+    await expect(get('bf-recovery-result')).to_contain_text('أصبح الحفظ متاحًا')
+    commands = wire.commands[first:]
+    assert commands.count(246) == 1 and 250 not in commands, commands
+    return {'prepare': prepared, 'allCommands': commands, 'hotReconnectChecked': check_hot_reconnect}
 
 
 async def verify(args, url, restart_inav, switch_betaflight):
@@ -453,6 +505,8 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await by_id('inav-programming-ready').wait_for()
             assert bridge.commands[first:] == [0x203c, 0x2028, 0x2027], bridge.commands[first:]
             await visit('SETUP', 'family-setup')
+            await qualify_new_inav_board(page, bridge, restart_inav, warmup_seconds=0)
+            await visit('SETUP', 'family-setup')
             editor_widths = []
             for width, height in sizes:
                 await page.set_viewport_size({'width': width, 'height': height})
@@ -686,6 +740,10 @@ async def verify(args, url, restart_inav, switch_betaflight):
                 original = await by_id('configurations-craft-name').input_value()
                 new_name = 'AR WEB CHECK' if original != 'AR WEB CHECK' else 'AR WEB TEST'
                 for value in (new_name, original):
+                    await visit('SETUP', 'setup-chrome-disconnect')
+                    await qualify_new_betaflight_board(page, bridge, lambda: switch_betaflight('editors'))
+                    await visit('CONFIGURATIONS', 'configurations-craft-name')
+                    await by_id('configurations-beeper-unavailable').wait_for()
                     mark = len(bridge.commands)
                     await by_id('configurations-craft-name').fill(value)
                     await by_id('configurations-save').click()
@@ -706,6 +764,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
             bridge.port = 5761
             await connect()
             await by_id('main-rail-CLI').wait_for()
+            await qualify_new_betaflight_board(page, bridge, lambda: switch_betaflight('legacy'))
             betaflight_tabs = ['SETUP', 'MOTORS', 'PORTS', 'GPS', 'CONFIGURATIONS', 'RECEIVER', 'PID', 'MODES',
                            'FAILSAFE', 'POWER', 'OSD', 'VTX', 'LED', 'SENSORS', 'BLACKBOX', 'PRESETS']
             for width, height in [(1280, 800), (3440, 2440)]:
@@ -786,7 +845,7 @@ async def verify_repair_regressions(args, url, restart_inav):
             try:
                 await page.goto(url)
                 await connect()
-                await visit('CONFIGURATIONS', 'inav-general-name')
+                await qualify_new_inav_board(page, bridge, restart_inav)
                 field = by_id('inav-general-name')
                 if case == 'F1':
                     original = await field.input_value()
@@ -860,6 +919,23 @@ async def verify_repair_regressions(args, url, restart_inav):
                     assert evidence['background'] == 'مسودة' and not evidence['mutations'], evidence
                     assert evidence['dialogClosed'] and evidence['returnFocus'] == 'main-rail-MIXER', evidence
                     assert await field.is_visible(), evidence
+                    # The rail and horizontal strip mount different elements for the same tab.
+                    evidence['responsiveReturn'] = []
+                    for previous, width, current in [('rail', 1000, 'tab'), ('tab', 1366, 'rail')]:
+                        await by_id(f'main-{previous}-MIXER').click()
+                        await form.wait_for()
+                        await page.set_viewport_size({'width': width, 'height': 768})
+                        await by_id(f'main-{current}-MIXER').wait_for()
+                        await page.keyboard.press('Escape')
+                        await form.wait_for(state='detached')
+                        restored = await focus_id()
+                        await page.keyboard.press('Tab')
+                        step = {'width': width, 'restored': restored, 'nextTab': await focus_id(),
+                                'draft': await field.input_value(), 'writes': writes_since(mark)}
+                        evidence['responsiveReturn'].append(step)
+                        assert restored == f'main-{current}-MIXER', step
+                        assert step['nextTab'] == f'main-{current}-SENSORS', step
+                        assert step['draft'] == 'مسودة' and not step['writes'], step
                 assert not page_errors, page_errors
                 results[case] = {'status': 'PASS', 'evidence': evidence}
             except (AssertionError, BrowserTimeout) as error:

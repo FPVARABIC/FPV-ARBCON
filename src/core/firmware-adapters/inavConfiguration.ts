@@ -18,6 +18,7 @@ export const INAV_CONFIG = {
   ports: 0x1009,
   setPort: 0x100a,
   status: 0x2000,
+  timers: 0x203a,
 } as const;
 
 export interface InavPort {
@@ -203,7 +204,7 @@ export async function readInavConfiguration(
   const read = async (command: number) => {
     check();
     const result = await requester.request(command, empty, {
-      wireFormat: 'v2',
+      wireFormat: 'v2', beforeFirstDispatch: check,
     });
     check();
     return result.payload;

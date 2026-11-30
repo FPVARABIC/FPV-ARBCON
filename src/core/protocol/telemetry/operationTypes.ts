@@ -56,6 +56,8 @@ export type MspExclusiveOperation<TResult> = {
   id: string;
   validate(context: MspOperationContext): MspOperationValidationResult;
   execute(requester: MspRequester): Promise<TResult>;
+  /** This operation can change configuration or cause the firmware to persist RAM. */
+  writesConfiguration?: string;
   /** Telemetry poll ids (Pass 7.2's MspTelemetryScheduler) to mark
    * immediately due once this operation succeeds and the session is
    * still current. Only ever consulted for sessionEffect ===

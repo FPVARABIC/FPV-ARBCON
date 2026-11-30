@@ -497,7 +497,7 @@ function Editor({
   const [note, setNote] = useState('');
   const recovery = useMspRecoveryState(sessionKey?.sessionId ?? '');
   const [pendingSection, setPendingSection] = useState<InavSection>();
-  const [writeBlocked, setWriteBlocked] = useState<'BOARD_ID' | 'JOURNAL'>();
+  const [writeBlocked, setWriteBlocked] = useState<'BOARD_ID' | 'JOURNAL' | 'COLD_START'>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -563,6 +563,7 @@ function Editor({
             'REVIEW',
             'JOURNAL',
             'BOARD_ID',
+            'COLD_START',
           ].includes(result.reason))));
   const reviewing = pendingSection === section && !blocked;
   useEffect(() => {

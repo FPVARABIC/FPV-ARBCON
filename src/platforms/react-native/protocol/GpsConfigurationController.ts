@@ -51,6 +51,7 @@ import {
   type SetupAppStatePhase,
 } from './setupAppStateTelemetryOwner';
 import {
+  acquireConfigurationReadInterlock,
   acquireMotorConfigurationInterlock,
   MotorConfigurationTransactionInProgressError,
 } from './motorConfigurationInterlock';
@@ -97,6 +98,7 @@ export type GpsBlockReason =
   | 'INVALID_CONFIGURATION';
 
 export type GpsLoadOutcome =
+  | { readonly kind: 'CANCELLED' }
   | { readonly kind: 'LOADED'; readonly snapshot: GpsConfigurationSnapshot }
   | { readonly kind: 'REJECTED'; readonly reason: GpsBlockReason }
   | { readonly kind: 'SESSION_ENDED' }
@@ -214,17 +216,24 @@ export class GpsConfigurationController {
       options.isMotorTestActive ?? defaultMotorTestActive;
   }
 
-  async load(sessionKey: SetupUiSessionKey): Promise<GpsLoadOutcome> {
+  async load(sessionKey: SetupUiSessionKey, signal?: AbortSignal): Promise<GpsLoadOutcome> {
+    if (signal?.aborted) return { kind: 'CANCELLED' };
     const captured = this.capture(sessionKey);
     if ('reason' in captured)
       return { kind: 'REJECTED', reason: captured.reason };
     const { client, scheduler, epoch, identity } = captured;
+    const check = () => {
+      if (signal?.aborted) throw new Error('GPS status read cancelled');
+      this.assertLive(sessionKey, client, epoch);
+    };
     let interlock;
     try {
-      interlock = acquireMotorConfigurationInterlock(client);
+      // A reopened screen may arrive before its retired read receives a reply.
+      interlock = await acquireConfigurationReadInterlock(client, check);
     } catch (error) {
-      return error instanceof MotorConfigurationTransactionInProgressError
-        ? { kind: 'REJECTED', reason: 'CONFIGURATION_BUSY' }
+      if (signal?.aborted) return { kind: 'CANCELLED' };
+      return error instanceof GpsPreflightError
+        ? { kind: 'REJECTED', reason: error.reason }
         : { kind: 'FAILED', error };
     }
     try {
@@ -242,15 +251,23 @@ export class GpsConfigurationController {
                 allowed: false,
                 error: new GpsPreflightError('LINK_RECOVERING'),
               },
-        execute: async requester => {
-          this.assertLive(sessionKey, client, epoch);
-          return this.readSnapshot(
-            requester,
-            identity.apiVersion.apiVersionMajor,
-            identity.apiVersion.apiVersionMinor,
-          );
-        },
+        execute: requester => this.readSnapshot(
+          {
+            request: async (command, payload, options) => {
+              check();
+              const frame = await requester.request(command, payload, {
+                ...options,
+                beforeFirstDispatch: check,
+              });
+              check();
+              return frame;
+            },
+          },
+          identity.apiVersion.apiVersionMajor,
+          identity.apiVersion.apiVersionMinor,
+        ),
       });
+      if (signal?.aborted) return { kind: 'CANCELLED' };
       if (result.status === 'SUCCEEDED')
         return {
           kind: 'LOADED',
@@ -330,6 +347,7 @@ export class GpsConfigurationController {
         readbackError?: unknown;
         rebootAcknowledged: boolean;
       }>({
+        writesConfiguration: 'gps',
         id: `gps:save:${sessionKey.sessionId}:${sessionKey.generation}`,
         sessionEffect: 'EXPECT_REBOOT',
         validate: context =>

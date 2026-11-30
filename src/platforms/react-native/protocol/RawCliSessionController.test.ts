@@ -25,6 +25,8 @@ class RawHarnessTransport {
   writes: string[] = [];
   released = 0;
   saveResult = true;
+  saveReply = '';
+  diffReply = '';
   enterRawMode(listener: (bytes: Uint8Array) => void): () => void {
     this.listener = listener;
     return () => {
@@ -36,6 +38,8 @@ class RawHarnessTransport {
     const text = String.fromCharCode(...bytes);
     this.writes.push(text);
     if (text === '#\r') this.reply('Entering CLI Mode\r\n# ');
+    else if (text === 'save\r' && this.saveReply) this.reply(this.saveReply);
+    else if (text === 'diff all\r' && this.diffReply) this.reply(this.diffReply);
     else if (text === 'bad\r')
       this.reply('bad\r\n###ERROR: invalid name\r\n# ');
     else if (text !== 'save\r' && text !== 'exit\r')
@@ -51,7 +55,7 @@ class RawHarnessTransport {
   }
 }
 
-function harness(overrides: { background?: boolean; motors?: boolean } = {}) {
+function harness(overrides: { background?: boolean; motors?: boolean; acquireCliLease?: () => Promise<() => void> } = {}) {
   const client = new MspClient(new SilentMspTransport(), SESSION_KEY.sessionId);
   const raw = new RawHarnessTransport();
   const pause: TelemetryPauseLease = {
@@ -76,6 +80,7 @@ function harness(overrides: { background?: boolean; motors?: boolean } = {}) {
   };
   const controller = new RawCliSessionController({
     coordinator,
+    acquireCliLease: overrides.acquireCliLease,
     appStatePhase: () => (overrides.background ? 'APP_BACKGROUND' : 'ACTIVE'),
     motorTestActive: () => overrides.motors ?? false,
   });
@@ -101,6 +106,75 @@ describe('RawCliSessionController', () => {
     expect(raw.released).toBe(1);
     expect(pause.release).toHaveBeenCalledTimes(1);
     expect(client.isMotorTestLeaseHeld()).toBe(false);
+    expect(controller.getPhase()).toBe('IDLE');
+  });
+
+  it('blocks raw entry until the pending configuration is resolved and releases its lease on exit', async () => {
+    const release = jest.fn();
+    const admit = jest.fn()
+      .mockRejectedValueOnce(new Error('إعدادات معلقة'))
+      .mockResolvedValue(release);
+    const {controller, raw, client, pause} = harness({acquireCliLease: admit});
+
+    await expect(controller.begin(SESSION_KEY)).rejects.toThrow('إعدادات معلقة');
+    expect(raw.writes).toEqual([]);
+    expect(client.isMotorTestLeaseHeld()).toBe(false);
+    expect(pause.release).toHaveBeenCalledTimes(1);
+    await controller.begin(SESSION_KEY);
+    expect(release).not.toHaveBeenCalled();
+    await controller.exitWithoutSave();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['# saving\r\n', 'clean'],
+    ['save\r\nRebooting\r\n# ', 'uncertain'],
+    ['unrelated # saving\r\n# ', 'uncertain'],
+    ['# sav\x00ing\r\n', 'uncertain'],
+  ])('records before mutating and releases with firmware evidence only (%p)', async (reply, outcome) => {
+    const release = Object.assign(jest.fn(), {beforeMutation: jest.fn()});
+    const {controller, raw} = harness({acquireCliLease: async () => release});
+    release.beforeMutation.mockImplementation(() => {
+      expect(raw.writes).toEqual(['#\r', 'status\r']);
+    });
+    await controller.begin(SESSION_KEY);
+    await controller.execute('status');
+    expect(release.beforeMutation).not.toHaveBeenCalled();
+    await controller.execute('set sample = 1');
+    await controller.execute('set sample2 = 2');
+    expect(release.beforeMutation).toHaveBeenCalledTimes(1);
+    raw.saveReply = reply;
+    if (outcome === 'clean') await expect(controller.saveAndClose()).resolves.toBeUndefined();
+    else await expect(controller.saveAndClose()).rejects.toThrow('معلّقة');
+    expect(release).toHaveBeenCalledWith(outcome);
+  });
+
+  it('requires a complete read-only report and explicit approval to persist a prior CLI or restore transaction', async () => {
+    const release = Object.assign(jest.fn(), {pendingRaw: true, beforeMutation: jest.fn()});
+    const {controller, raw} = harness({acquireCliLease: async () => release});
+    const diff = 'diff all\r\n# version\r\nset sample = 1\r\nbatch end\r\n# ';
+    raw.diffReply = diff;
+    await controller.begin(SESSION_KEY, true);
+    expect(controller.getOutput()).toContain('set sample = 1');
+    expect(raw.writes).toEqual(['#\r', 'diff all\r']);
+    expect(() => controller.clearOutput()).toThrow('المراجعة');
+    await expect(controller.execute('set sample = 0')).rejects.toThrow('مراجعة');
+    await expect(controller.saveAndClose()).rejects.toThrow('موافقة');
+    expect(raw.writes).toEqual(['#\r', 'diff all\r']);
+    raw.saveReply = '# saving\r\n';
+    await controller.saveAndClose(true);
+    expect(raw.writes.at(-1)).toBe('save\r');
+    expect(release).toHaveBeenCalledWith('clean');
+    expect(release.beforeMutation).not.toHaveBeenCalled();
+  });
+
+  it('keeps the prior transaction pending when the review omits the end of the diff', async () => {
+    const release = Object.assign(jest.fn(), {pendingRaw: true});
+    const {controller, raw} = harness({acquireCliLease: async () => release});
+    raw.diffReply = '# version\r\nset sample = 1\r\n# ';
+    await expect(controller.begin(SESSION_KEY, true)).rejects.toThrow('كاملًا');
+    expect(raw.writes).toEqual(['#\r', 'diff all\r', 'exit\r']);
+    expect(release).toHaveBeenCalledWith('uncertain');
     expect(controller.getPhase()).toBe('IDLE');
   });
 

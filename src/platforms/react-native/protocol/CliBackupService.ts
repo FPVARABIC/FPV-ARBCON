@@ -8,6 +8,9 @@ import {
   stripCliEnvelope,
   type CliReplyExpectation,
 } from './cliReplyReader';
+import type {BetaflightRawLease} from './betaflightWriteJournal';
+import {CLI_SAVE_UNCONFIRMED, CliSaveEvidence, isReadOnlyCliCommand} from './cliSaveEvidence';
+import {acquireStandaloneCliLease} from './cliWriteAdmission';
 import {ReactNativeSerialPort} from './ReactNativeSerialPort';
 
 const MAX_BACKUP_CHARACTERS = 1024 * 1024;
@@ -46,7 +49,10 @@ export function restoreCommands(text: string): string[] {
 }
 
 export class CliBackupService {
-  constructor(private readonly client: UsbSerialTransportClient) {}
+  constructor(
+    private readonly client: UsbSerialTransportClient,
+    private readonly acquireRestoreLease = acquireStandaloneCliLease,
+  ) {}
 
   async capture(
     deviceId: number,
@@ -94,13 +100,22 @@ export class CliBackupService {
     const commands = restoreCommands(backup);
     const port = new ReactNativeSerialPort(this.client, deviceId, portIndex, signal);
     const errors: string[] = [];
+    let release: BetaflightRawLease | undefined;
+    let mutated = false;
+    let persisted = false;
     await port.connect(115200, {dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none'});
     try {
+      release = await this.acquireRestoreLease(this.client, port);
+      port.flushInput();
       await port.writeRaw(Uint8Array.of(0x23, 0x0d));
       await this.readReply(port, CLI_PLAIN_REPLY, 5000);
       for (let index = 0; index < commands.length; index += 1) {
         if (signal?.aborted) throw new OperatorMessageError({key: 'cliBackup.e05'}, 'أُلغيَت استعادة إعدادات CLI.');
         port.flushInput();
+        if (!mutated && !isReadOnlyCliCommand(commands[index]) && release.beforeMutation) {
+          release.beforeMutation();
+          mutated = true;
+        }
         await port.writeRaw(asciiBytes(`${commands[index]}\r`));
         // A replayed line is a `set`, a `batch`, or a profile switch -
         // none of which can print a `# ` heading - so the first prompt
@@ -111,12 +126,32 @@ export class CliBackupService {
         onProgress(index + 1, commands.length);
       }
       if (errors.length === 0) {
+        port.flushInput();
         await port.writeRaw(asciiBytes('save\r'));
+        if (mutated) {
+          persisted = await this.readPersistenceEvidence(port);
+          if (!persisted) throw new Error(CLI_SAVE_UNCONFIRMED);
+        }
       }
       return {commandCount: commands.length, errors};
     } finally {
       await port.disconnect().catch(() => undefined);
+      release?.(persisted ? 'clean' : 'uncertain');
     }
+  }
+
+  private async readPersistenceEvidence(port: ReactNativeSerialPort): Promise<boolean> {
+    const deadline = Date.now() + 3_000;
+    const evidence = new CliSaveEvidence();
+    try {
+      while (Date.now() < deadline) {
+        const byte = await port.readExactly(1, Math.max(1, deadline - Date.now()));
+        if (evidence.push(byte)) return true;
+      }
+    } catch {
+      // A detach can precede receipt of the firmware's post-write marker.
+    }
+    return false;
   }
 
   /**

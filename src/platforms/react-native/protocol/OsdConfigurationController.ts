@@ -101,6 +101,7 @@ export class OsdConfigurationController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<{snapshot?: MspOsdSnapshot; readbackError?: unknown}>({
+        writesConfiguration: 'osd',
         id: `osd:save:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION', validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new OsdPreflightError('LINK_RECOVERING')},
         execute: async requester => {
           this.assertLive(key, client, epoch); const fresh = await this.readSnapshot(requester); if (!osdSnapshotsEqual(fresh, original)) throw new OsdPreflightError('STALE_BASE');

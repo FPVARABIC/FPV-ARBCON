@@ -391,6 +391,7 @@ export class PortsConfigurationController {
         rebootAcknowledged: boolean;
         rebootWithheld: boolean;
       }>({
+        writesConfiguration: 'ports',
         id: `ports:save:${sessionKey.sessionId}:${sessionKey.generation}`,
         sessionEffect: 'EXPECT_REBOOT',
         validate: context =>

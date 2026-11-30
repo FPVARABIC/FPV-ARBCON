@@ -21,8 +21,8 @@ export function createBoardSaveJournal(): BoardSaveJournal {
       return key;
     },
     read: boardKey => records.get(boardKey),
-    record(boardKey, section) {
-      const record = { section, token: String(++nextId) };
+    record(boardKey, section, betaflight) {
+      const record = { section, token: String(++nextId), ...(betaflight && {betaflight}) };
       records.set(boardKey, record);
       return record;
     },

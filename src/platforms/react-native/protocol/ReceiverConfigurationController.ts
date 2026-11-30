@@ -347,6 +347,7 @@ export class ReceiverConfigurationController {
         rebootRequired?: boolean;
         modeWritten?: boolean;
       }>({
+        writesConfiguration: 'receiver',
         id: `receiver:save:${sessionKey.sessionId}:${sessionKey.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new ReceiverPreflightError('LINK_RECOVERING')},

@@ -659,6 +659,7 @@ export class MotorConfigurationController {
         | { readonly kind: 'VERIFIED'; readonly values: readonly number[] }
         | { readonly kind: 'UNVERIFIED'; readonly error: unknown }
       >({
+        writesConfiguration: 'motor-output-order',
         id: `motor-output-order:save:${sessionId}:${generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>
@@ -997,6 +998,7 @@ export class MotorConfigurationController {
       };
       const operations = this.operations(sessionId, client, scheduler);
       const result = await operations.execute<SaveExecutionResult>({
+        writesConfiguration: 'motor-config',
         id: `motor-config:save:${sessionId}:${generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>

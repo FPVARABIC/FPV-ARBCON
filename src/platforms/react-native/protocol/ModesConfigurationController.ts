@@ -211,6 +211,7 @@ export class ModesConfigurationController {
       const acquisition = this.boxIdsFor(key.sessionId, client);
       const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<{snapshot?: MspModesConfiguration; readbackError?: unknown}>({
+        writesConfiguration: 'modes',
         id: `modes:save:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY'

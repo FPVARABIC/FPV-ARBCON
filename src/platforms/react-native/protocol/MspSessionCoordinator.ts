@@ -103,6 +103,7 @@ import type {
 import {getLastConnectionTrace} from '../../../core/protocol/msp/identification/connectionTrace';
 import type {UsbSerialTransportClient} from '../transport';
 import {RNMspTransport} from './RNMspTransport';
+import {attachBetaflightWriteJournal} from './betaflightWriteJournal';
 import {createBatteryDebugLogger} from './batteryDebugLog';
 import type {BatteryDebugLogger} from './batteryDebugLog';
 import {createAuxTelemetryDebugLogger} from './auxTelemetryDebugLog';
@@ -802,6 +803,9 @@ export class MspSessionCoordinator {
       const current = this.sessions.get(sessionId);
       if (!current) {
         return;
+      }
+      if (identification.status === 'SUCCEEDED' && workspaceProfile(identification.identity) === 'betaflight') {
+        attachBetaflightWriteJournal(current.mspClient);
       }
       current.identification = identification;
       current.metrics = {

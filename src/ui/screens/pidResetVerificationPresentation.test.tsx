@@ -12,7 +12,7 @@
  */
 import React from 'react';
 import ReactTestRenderer, {act} from 'react-test-renderer';
-import {Text} from 'react-native';
+import {Platform, Text} from 'react-native';
 import '../../i18n';
 import {decodePidTuningSnapshot, type MspPidTuningSnapshot} from '../../core';
 import type {
@@ -168,6 +168,38 @@ describe('PID reset presentation - a fully observed reset', () => {
     expect(text).toContain('بقية الحقول لم نقرأها');
     expect(text).toContain('لا يحفظ حفظًا دائمًا');
 
+    act(() => renderer.unmount());
+  });
+});
+
+
+describe('web PID profile changes retained in RAM', () => {
+  beforeEach(() => { jest.replaceProperty(Platform, 'OS', 'web'); });
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it('directs a verified reset to the protected review instead of offering to persist it', async () => {
+    const controller = controllerWith(partiallyVerified(CORE, []));
+    const renderer = await render(controller);
+    await pressReset(renderer);
+    const text = screenText(renderer);
+    expect(text).toContain('مراجعة تعديل سابق');
+    expect(text).not.toContain('احفظ إن أردت بقاءه');
+    expect(controller.save).not.toHaveBeenCalled();
+    act(() => renderer.unmount());
+  });
+
+  it('explains how to resume saving after a verified profile selection', async () => {
+    const controller = {
+      ...controllerWith(partiallyVerified(CORE, [])),
+      selectProfile: jest.fn(async () => ({kind: 'SWITCHED' as const, snapshot: snapshot()})),
+    };
+    const renderer = await render(controller);
+    const target = renderer.root.findAllByProps({testID: 'pid-active-profile-1'})
+      .find(node => typeof node.props.onPress === 'function');
+    await act(async () => { await target!.props.onPress(); });
+    expect(controller.selectProfile).toHaveBeenCalledTimes(1);
+    expect(screenText(renderer)).toContain('مراجعة تعديل سابق');
+    expect(controller.save).not.toHaveBeenCalled();
     act(() => renderer.unmount());
   });
 });

@@ -24,6 +24,18 @@ import type {UsbSerialTransportClient} from '../transport/UsbSerialTransportClie
 import {CliBackupService, restoreCommands} from './CliBackupService';
 import {VirtualCliBoard} from './__testUtils__/virtualCliBoard';
 
+it('refuses standalone restore before raw mode when the board has an unfinished save', async () => {
+  const board = new VirtualCliBoard({settings: new Map()});
+  const reject = jest.fn().mockRejectedValue(new Error('إعدادات معلقة'));
+  const restore = new CliBackupService(board as unknown as UsbSerialTransportClient, reject);
+  const writes = jest.spyOn(board, 'writeBytes');
+  const close = jest.spyOn(board, 'closeSession');
+  await expect(restore.restore(12, 0, '# backup\nset sample = 42')).rejects.toThrow('إعدادات معلقة');
+  expect(writes).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(board.sawSave).toBe(false);
+});
+
 function service(board: VirtualCliBoard): CliBackupService {
   return new CliBackupService(board as unknown as UsbSerialTransportClient);
 }

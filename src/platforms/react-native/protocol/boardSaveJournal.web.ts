@@ -23,7 +23,7 @@ function read(boardKey: string): BoardSaveRecord | undefined {
       !transactionToken.test(record.token)
     )
       throw new BoardSaveJournalError();
-    return { section: record.section, token: record.token };
+    return { section: record.section, token: record.token, ...(record.betaflight && {betaflight: record.betaflight}) };
   } catch {
     throw new BoardSaveJournalError();
   }
@@ -32,15 +32,16 @@ function read(boardKey: string): BoardSaveRecord | undefined {
 export function createBoardSaveJournal(): BoardSaveJournal {
   return {
     read,
-    record(boardKey, section) {
+    record(boardKey, section, betaflight) {
       try {
         const token = crypto.randomUUID();
         localStorage.setItem(
           keyFor(boardKey),
-          JSON.stringify({ version: 1, section, token }),
+          JSON.stringify({ version: 1, section, token, betaflight }),
         );
-        if (read(boardKey)?.token !== token) throw new BoardSaveJournalError();
-        return { section, token };
+        const stored = read(boardKey);
+        if (stored?.token !== token) throw new BoardSaveJournalError();
+        return stored;
       } catch {
         throw new BoardSaveJournalError();
       }

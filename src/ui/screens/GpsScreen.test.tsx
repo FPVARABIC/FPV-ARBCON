@@ -303,51 +303,30 @@ describe('GpsScreen', () => {
     ReactTestRenderer.act(() => screen.renderer.unmount());
   });
 
-  it('lets an in-flight configuration read finish while the mounted tab is briefly hidden', async () => {
-    let resolveLoad!: (value: {
-      kind: 'LOADED';
-      snapshot: GpsConfigurationSnapshot;
-    }) => void;
+  it('aborts the hidden status load, retries on reentry and ignores the retired response', async () => {
+    type Reply = {kind: 'LOADED'; snapshot: GpsConfigurationSnapshot};
+    const reads: {signal?: AbortSignal; resolve: (reply: Reply) => void}[] = [];
     const controller = {
-      load: jest.fn(
-        () =>
-          new Promise<{ kind: 'LOADED'; snapshot: GpsConfigurationSnapshot }>(
-            resolve => {
-              resolveLoad = resolve;
-            },
-          ),
-      ),
+      load: jest.fn((_key: unknown, signal?: AbortSignal) => new Promise<Reply>(resolve => {
+        reads.push({signal, resolve});
+      })),
       save: jest.fn(),
     };
+    const key = {sessionId: 'gps-pending', generation: 1};
     const props = (active: boolean) => (
-      <GpsScreen
-        sessionKey={{ sessionId: 'gps-pending', generation: 1 }}
-        active={active}
-        onOpenPorts={() => {}}
-        controller={controller}
-      />
+      <GpsScreen sessionKey={key} active={active} onOpenPorts={() => {}} controller={controller} />
     );
     let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await ReactTestRenderer.act(async () => {
-      renderer = ReactTestRenderer.create(props(true));
-      await Promise.resolve();
-    });
-    await ReactTestRenderer.act(async () => {
-      renderer.update(props(false));
-      await Promise.resolve();
-    });
-    await ReactTestRenderer.act(async () => {
-      renderer.update(props(true));
-      await Promise.resolve();
-    });
-    expect(controller.load).toHaveBeenCalledTimes(1);
-    await ReactTestRenderer.act(async () => {
-      resolveLoad({ kind: 'LOADED', snapshot });
-      await Promise.resolve();
-    });
-    expect(
-      renderer.root.findAllByProps({ testID: 'gps-provider-ublox' }).length,
-    ).toBeGreaterThan(0);
+    await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(props(true)); });
+    await ReactTestRenderer.act(async () => { renderer.update(props(false)); });
+    expect(reads[0].signal?.aborted).toBe(true);
+    await ReactTestRenderer.act(async () => { renderer.update(props(true)); });
+    expect(reads).toHaveLength(2);
+    await ReactTestRenderer.act(async () => { reads[1].resolve({kind: 'LOADED', snapshot}); });
+    await ReactTestRenderer.act(async () => { reads[0].resolve({
+      kind: 'LOADED', snapshot: {...snapshot, configuration: {...snapshot.configuration, provider: 0}},
+    }); });
+    expect(renderer.root.findByProps({testID: 'gps-provider-ublox'}).props.selected).toBe(true);
     ReactTestRenderer.act(() => renderer.unmount());
   });
 });

@@ -323,7 +323,7 @@ export class ReactNativeSerialPort {
     waiter.reject(error);
   }
 
-  private requireSession(): string {
+  requireSession(): string {
     if (this.sessionId === null) throw new RawSerialError('جلسة Firmware غير مفتوحة.');
     return this.sessionId;
   }

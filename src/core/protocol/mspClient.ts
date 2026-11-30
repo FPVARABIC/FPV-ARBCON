@@ -549,6 +549,7 @@ export interface MspEmergencyStopDispatch {
  * concrete MspTransport adapter is in use.
  */
 export class MspClient {
+  configurationWriteFence?: import('./msp/identification/MspIdentificationService').ConfigurationWriteFence;
   private readonly transport: MspTransport;
   private readonly sessionId: string;
   private readonly maxPendingRequests: number;
@@ -891,6 +892,11 @@ export class MspClient {
     // reached exactly as before.
     if (this.motorTestLeaseToken !== undefined) {
       return Promise.reject(new MspMotorTestLeaseBlockedError('MSP_MOTOR_TEST_LEASE_HELD'));
+    }
+    try {
+      this.configurationWriteFence?.assertRequest(command, options);
+    } catch (error) {
+      return Promise.reject(error);
     }
     return this.enqueue(command, payload, options);
   }

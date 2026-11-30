@@ -872,6 +872,7 @@ export class PidTuningController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<SaveInternal>({
+        writesConfiguration: 'pid',
         id: `pid:save:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {
@@ -1008,6 +1009,7 @@ export class PidTuningController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<SimplifiedInternal>({
+        writesConfiguration: 'pid',
         id: `pid:simplified:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {
@@ -1122,6 +1124,7 @@ export class PidTuningController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<RatesTypeInternal>({
+        writesConfiguration: 'pid',
         id: `pid:ratesType:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {
@@ -1278,6 +1281,7 @@ export class PidTuningController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<CopyInternal>({
+        writesConfiguration: 'pid',
         id: `pid:copy:${request.kind}:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {
@@ -1385,6 +1389,7 @@ export class PidTuningController {
           readonly verificationGaps: readonly PidResetVerificationGap[];
         };
       }>({
+        writesConfiguration: 'pid',
         id: `pid:reset:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {
@@ -1461,6 +1466,7 @@ export class PidTuningController {
     try {
       const acquisition = this.boxIdsFor(key.sessionId, client); const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const result = await this.operations(key.sessionId, client, scheduler).execute<{applied: string; persisted: string}>({
+        writesConfiguration: 'pid',
         id: `pid:name:write:${kind}:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {
@@ -1640,6 +1646,7 @@ export class PidTuningController {
       const identity: BoxIdsOwnerIdentity = {physicalGeneration: key.generation, mspEpoch: epoch};
       const selector = encodeSelectSetting(kind, index);
       const result = await this.operations(key.sessionId, client, scheduler).execute<MspPidTuningSnapshot>({
+        writesConfiguration: 'pid',
         id: `pid:profile:${kind}:${key.sessionId}:${key.generation}`, sessionEffect: 'KEEP_SESSION',
         validate: context => context.clientState === 'READY' ? {allowed: true} : {allowed: false, error: new PidPreflightError('LINK_RECOVERING')},
         execute: async requester => {

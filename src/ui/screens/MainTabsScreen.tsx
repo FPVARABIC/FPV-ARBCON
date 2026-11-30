@@ -43,11 +43,13 @@ import {
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { colors } from '../theme';
+import {useWorkspaceBrowserBack} from '../../navigation/useWorkspaceBrowserBack';
 import BottomTabBar from '../components/navigation/BottomTabBar';
 import SideNavigationRail from '../components/navigation/SideNavigationRail';
 import { isDesktopTier, resolveLayoutTier } from '../theme/layout';
 import { MAIN_TABS_SHELL } from './mainTabsShellLayout';
 import SetupScreen from './SetupScreen';
+import BetaflightRecoveryBanner from './BetaflightRecoveryBanner';
 import MotorsTab from './MotorsScreen';
 import type { MotorsDepartureGate } from './MotorsScreen';
 import { MOTOR_DEPARTURE_BOUND_MILLIS } from '../../core/state/motorDepartureGate';
@@ -398,27 +400,21 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
     [activeTab, commitTabSwitch, requestMotorStopForDeparture],
   );
 
-  const handleSelectTab = useCallback(
-    (next: MainTabKey) => {
-      if (
-        awaitingMotorStop ||
-        rawCliBusy ||
-        next === activeTab ||
-        !tabs.some(tab => tab.key === next)
-      ) {
-        if (rawCliBusy) {
-          Alert.alert(
-            'جلسة CLI نشطة',
-            'احفظ أو ألغِ الجلسة من الشاشة الحالية قبل الانتقال.',
-          );
-        }
+  const confirmDeparture = useCallback(
+    (hasDraft: boolean, leave: (stopAlreadyRequested: boolean) => void) => {
+      if (rawCliBusy) {
+        Alert.alert(
+          'جلسة CLI نشطة',
+          'احفظ أو ألغِ الجلسة من الشاشة الحالية قبل الانتقال.',
+        );
         return;
       }
+      if (awaitingMotorStop) return;
       if (inavEditorSaving.current) {
         Alert.alert('جارٍ حفظ الإعدادات', 'انتظر نتيجة التحقق قبل الانتقال إلى شاشة أخرى.');
         return;
       }
-      if (dirtyTabs.current.has(activeTab)) {
+      if (hasDraft) {
         // Motors must be made safe BEFORE asking what to do with an
         // unrelated configuration draft. The alert may remain open for an
         // arbitrary time; motor pulses must not remain live behind it.
@@ -437,23 +433,30 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
               // The stop request was already sent before opening this
               // prompt. Reuse the SAME bounded result path as an ordinary
               // departure without emitting a second motor command.
-              onPress: () => performTabSwitch(next, activeTab === 'MOTORS'),
+              onPress: () => leave(activeTab === 'MOTORS'),
             },
           ],
         );
         return;
       }
-      performTabSwitch(next);
+      leave(false);
     },
-    [
-      activeTab,
-      awaitingMotorStop,
-      tabs,
-      performTabSwitch,
-      rawCliBusy,
-      requestMotorStopForDeparture,
-    ],
+    [activeTab, awaitingMotorStop, rawCliBusy, requestMotorStopForDeparture],
   );
+
+  const handleSelectTab = useCallback(
+    (next: MainTabKey) => {
+      if (next === activeTab || !tabs.some(tab => tab.key === next)) return;
+      confirmDeparture(dirtyTabs.current.has(activeTab), stopped => performTabSwitch(next, stopped));
+    },
+    [activeTab, tabs, confirmDeparture, performTabSwitch],
+  );
+
+  const guardWorkspaceExit = useCallback((leave: () => void) => {
+    // A route pop unmounts even the editors hidden behind other tabs.
+    confirmDeparture(dirtyTabs.current.size > 0, leave);
+  }, [confirmDeparture]);
+  useWorkspaceBrowserBack(guardWorkspaceExit);
 
   /**
    * A STABLE `onOpenX` FOR EVERY SCREEN.
@@ -649,6 +652,9 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
         />
       ) : null}
       <View style={styles.content}>
+        {profile === 'betaflight' && sessionKey && (
+          <BetaflightRecoveryBanner key={activeTab} sessionKey={sessionKey} tab={activeTab} />
+        )}
         {mountedTabs.includes('SETUP') ? (
           <TabPanel
             tabKey="SETUP"

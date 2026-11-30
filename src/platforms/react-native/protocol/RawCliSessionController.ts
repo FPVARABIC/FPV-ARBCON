@@ -4,6 +4,10 @@ import {
   acquireMotorTestLease,
   type MotorTestLease,
 } from '../../../core/protocol/motorTestLease';
+import type {BetaflightRawLease} from './betaflightWriteJournal';
+import {CLI_BATCH_END} from './cliReplyReader';
+import {CLI_SAVE_UNCONFIRMED, CliSaveEvidence, isReadOnlyCliCommand} from './cliSaveEvidence';
+import {acquireWorkspaceCliLease} from './cliWriteAdmission';
 import { RNMspTransport } from './RNMspTransport';
 import {
   mspSessionCoordinator,
@@ -142,6 +146,8 @@ type Resources = {
   readonly ownership: MotorTestLease;
   readonly interlock: MotorConfigurationInterlockLease;
   releaseRaw: () => void;
+  releaseBoard: BetaflightRawLease;
+  mutationRecorded: boolean;
 };
 
 type PromptWaiter = {
@@ -165,6 +171,7 @@ export type RawCliCoordinator = Pick<
 >;
 
 export interface RawCliSessionControllerOptions {
+  readonly acquireCliLease?: typeof acquireWorkspaceCliLease;
   readonly coordinator?: RawCliCoordinator;
   readonly appStatePhase?: () => SetupAppStatePhase;
   readonly motorTestActive?: (sessionId: string) => boolean;
@@ -183,15 +190,18 @@ export class RawCliSessionController {
   private readonly appStatePhase: () => SetupAppStatePhase;
   private readonly motorTestActive: (sessionId: string) => boolean;
   private readonly rebootRecovery: FcRebootRecovery;
+  private readonly acquireCliLease: typeof acquireWorkspaceCliLease;
   private resources: Resources | undefined;
   private phase: RawCliPhase = 'IDLE';
   private receiveBuffer = '';
+  private saveEvidence: CliSaveEvidence | undefined;
   private waiter: PromptWaiter | undefined;
   private output = '';
   private errorCount = 0;
   private readonly listeners = new Set<() => void>();
 
   constructor(options: RawCliSessionControllerOptions = {}) {
+    this.acquireCliLease = options.acquireCliLease ?? acquireWorkspaceCliLease;
     this.coordinator = options.coordinator ?? mspSessionCoordinator;
     this.appStatePhase =
       options.appStatePhase ?? (() => setupAppStateTelemetryOwner.getPhase());
@@ -208,7 +218,7 @@ export class RawCliSessionController {
   }
 
   clearOutput(): void {
-    this.requireActive();
+    if (this.resources?.releaseBoard.pendingRaw) throw new Error('أبقِ تقرير المراجعة ظاهرًا حتى إغلاق المعاملة.');
     if (this.waiter !== undefined)
       throw new Error('انتظر اكتمال أمر CLI الحالي قبل مسح المخرجات.');
     this.output = '';
@@ -225,7 +235,7 @@ export class RawCliSessionController {
     return () => this.listeners.delete(listener);
   }
 
-  async begin(sessionKey: SetupUiSessionKey): Promise<void> {
+  async begin(sessionKey: SetupUiSessionKey, reviewRaw = false): Promise<void> {
     if (this.phase !== 'IDLE') throw new Error('هناك جلسة CLI نشطة بالفعل.');
     if (this.appStatePhase() !== 'ACTIVE')
       throw new Error('أعد التطبيق إلى الواجهة قبل بدء CLI.');
@@ -246,10 +256,11 @@ export class RawCliSessionController {
     if (!client || !transport || !scheduler)
       throw new Error('جلسة MSP غير جاهزة لـCLI.');
 
-    this.setPhase('ENTERING');
     const interlock = acquireMotorConfigurationInterlock(client);
+    this.setPhase('ENTERING');
     const pause = scheduler.acquirePauseLease('EXCLUSIVE_OPERATION');
     let ownership: MotorTestLease | undefined;
+    let releaseBoard: BetaflightRawLease | undefined;
     scheduler.discardPendingDemands();
     try {
       /* BOUNDED. `waitUntilIdle()` resolves off the `.finally()` of the
@@ -264,6 +275,11 @@ export class RawCliSessionController {
       if (quiet.status !== 'SETTLED') {
         throw new Error('لم يهدأ الاتصال بمتحكم الطيران. أعد المحاولة.');
       }
+      releaseBoard = await this.acquireCliLease(client, reviewRaw);
+      if (reviewRaw && !releaseBoard.pendingRaw) throw new Error('تغيّر سجل المعاملة. أعد فتح الطرفية.');
+      if (this.coordinator.getActiveMspClient(sessionKey.sessionId) !== client ||
+          this.coordinator.getSessionKey(sessionKey.sessionId)?.generation !== sessionKey.generation)
+        throw new Error('تغيّرت جلسة اللوحة قبل فتح الطرفية.');
       const requestedIdentity = this.coordinator.getMotorTestSessionIdentity(
         sessionKey.sessionId,
       );
@@ -286,15 +302,31 @@ export class RawCliSessionController {
         ownership: acquired.lease,
         interlock,
         releaseRaw,
+        releaseBoard,
+        mutationRecorded: Boolean(releaseBoard.pendingRaw),
       };
       this.receiveBuffer = '';
       this.output = '';
       this.errorCount = 0;
       this.notify();
       await this.exchange('#', CLI_IDLE_TIMEOUT_MS, true);
+      if (releaseBoard.pendingRaw) {
+        const diff = await this.exchange('diff all', CLI_IDLE_TIMEOUT_MS);
+        if (!CLI_BATCH_END.test(diff) || diff.includes('###ERROR') ||
+            this.output.length >= MAX_CLI_OUTPUT_CHARACTERS) {
+          throw new Error('تعذّر عرض تقرير الإعدادات الحالي كاملًا. بقي الحفظ محجوبًا.');
+        }
+      }
       this.setPhase('ACTIVE');
     } catch (error) {
-      ownership?.release();
+      if (this.resources?.releaseBoard.pendingRaw) {
+        await this.exitWithoutSave();
+        throw error;
+      }
+      if (!this.resources) {
+        ownership?.release();
+        releaseBoard?.();
+      }
       this.releaseResources({ pause, interlock });
       this.setPhase('IDLE');
       throw error;
@@ -304,7 +336,12 @@ export class RawCliSessionController {
   async execute(command: string): Promise<CliCommandResult> {
     const normalized = normalizeCliCommand(command);
     if (normalized === undefined) throw new Error('أدخل أمر CLI غير فارغ.');
-    this.requireActive();
+    const resources = this.requireActive();
+    if (resources.releaseBoard.pendingRaw) throw new Error('جلسة مراجعة فقط. اقرأ التقرير قبل اختيار الحفظ أو الخروج.');
+    if (!resources.mutationRecorded && !isReadOnlyCliCommand(normalized) && resources.releaseBoard.beforeMutation) {
+      resources.releaseBoard.beforeMutation();
+      resources.mutationRecorded = true;
+    }
     this.setPhase('SENDING');
     try {
       const response = await this.exchange(normalized, CLI_IDLE_TIMEOUT_MS);
@@ -372,27 +409,36 @@ export class RawCliSessionController {
    * indistinguishable from a fault. See fcRebootRecovery.ts for the
    * lifecycle this hands off to.
    */
-  async saveAndClose(): Promise<void> {
-    this.requireActive();
+  async saveAndClose(approveReviewedState = false): Promise<void> {
+    const resources = this.requireActive();
+    if (resources.releaseBoard.pendingRaw && !approveReviewedState) {
+      throw new Error('يتطلب تثبيت المعاملة المعلّقة موافقة صريحة بعد مراجعة الإعدادات.');
+    }
     if (this.errorCount > 0) {
       throw new Error(
         'لن يُرسل save بعد ظهور أخطاء CLI؛ اخرج دون حفظ وراجع الحزمة.',
       );
     }
-    const {sessionKey} = this.requireResources();
+    const {sessionKey} = resources;
     this.rebootRecovery.expectReboot(sessionKey.sessionId, 'CLI_SAVE');
     this.setPhase('CLOSING');
+    const evidence = new CliSaveEvidence();
+    this.saveEvidence = evidence;
+    let persisted = false;
     try {
-      await this.requireResources().transport.writeRawBytes(ascii('save\r'));
+      await resources.transport.writeRawBytes(ascii('save\r'));
       await delay(SAVE_SETTLE_MS);
+      persisted = evidence.persisted;
+      if (resources.mutationRecorded && !persisted) throw new Error(CLI_SAVE_UNCONFIRMED);
     } finally {
-      this.releaseResources();
+      this.saveEvidence = undefined;
+      this.releaseResources(undefined, persisted);
       this.setPhase('IDLE');
     }
   }
 
   async exitWithoutSave(): Promise<void> {
-    if (this.resources === undefined) return;
+    if (this.resources === undefined || this.phase === 'CLOSING') return;
     this.setPhase('CLOSING');
     try {
       await this.resources.transport
@@ -448,6 +494,7 @@ export class RawCliSessionController {
   }
 
   private receive(bytes: Uint8Array): void {
+    this.saveEvidence?.push(bytes);
     const incoming = printableText(bytes);
     if (!incoming) return;
     this.receiveBuffer += incoming;
@@ -505,7 +552,7 @@ export class RawCliSessionController {
   private releaseResources(partial?: {
     pause: TelemetryPauseLease;
     interlock: MotorConfigurationInterlockLease;
-  }): void {
+  }, persisted = false): void {
     const resources = this.resources;
     this.resources = undefined;
     const waiter = this.waiter;
@@ -519,6 +566,7 @@ export class RawCliSessionController {
       resources.ownership.release();
       resources.pause.release();
       resources.interlock.release();
+      resources.releaseBoard(persisted ? 'clean' : 'uncertain');
     } else if (partial) {
       partial.pause.release();
       partial.interlock.release();

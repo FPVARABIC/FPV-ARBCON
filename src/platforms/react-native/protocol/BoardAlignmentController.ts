@@ -356,6 +356,7 @@ export class BoardAlignmentController {
         readbackError?: unknown;
         rebootAcknowledged: boolean;
       }>({
+        writesConfiguration: 'boardAlignment',
         id: `boardAlignment:save:${key.sessionId}:${key.generation}`,
         sessionEffect: 'EXPECT_REBOOT',
         validate: context =>

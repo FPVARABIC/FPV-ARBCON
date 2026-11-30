@@ -490,6 +490,7 @@ export class BlackboxConfigurationController {
         client,
         scheduler,
       ).execute<BlackboxSaveOutcome>({
+        writesConfiguration: 'blackbox',
         id: `blackbox:save:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>

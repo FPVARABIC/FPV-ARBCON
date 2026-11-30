@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+import { InavColdBaseline } from './inavColdBaselineGuard';
 import type { MspFrame } from '../../../core/protocol/mspTypes';
 import type { MspRequestOptions } from '../../../core/protocol/mspClient';
 import type { MspTelemetryScheduler } from '../../../core/protocol/telemetry';
@@ -27,7 +29,10 @@ const mutationCommands = [
   C.setRange,
   C.eeprom,
 ] as number[];
-function fixture(journal = createBoardSaveJournal()) {
+function fixture(
+  journal = createBoardSaveJournal(),
+  coldBaseline?: InavColdBaseline,
+) {
   const input = new Map<number, Uint8Array>([
     [C.uid, bytes(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)],
     [C.name, bytes(65)],
@@ -150,6 +155,7 @@ function fixture(journal = createBoardSaveJournal()) {
   const freshController = () =>
     new InavConfigurationController({
       journal,
+      coldBaseline,
       coordinator,
       appStateOwner: { getPhase: () => 'ACTIVE' },
       isMotorTestActive: () => state.motor,
@@ -792,5 +798,208 @@ describe('board-wide write-ahead recovery', () => {
       kind: 'LOADED',
       pendingSection: undefined,
     });
+  });
+});
+
+describe('web migration from INAV pages without a durable save journal', () => {
+  function webBoard() {
+    const store = new Map<string, string>();
+    const clocks = { monotonic: 5000, wall: 800000 };
+    const services = {
+      get: (id: string) => store.get(id) ?? null,
+      set: (id: string, value: string) => {
+        store.set(id, value);
+      },
+      remove: (id: string) => {
+        store.delete(id);
+      },
+      now: () => clocks.monotonic,
+      wallNow: () => clocks.wall,
+      hash: async (s: string) => createHash('sha256').update(s).digest('hex'),
+    };
+    const guard = new InavColdBaseline(services);
+    const journal = createBoardSaveJournal();
+    const h = fixture(journal, guard);
+    const setUptime = (seconds: number) => {
+      const value = new Uint8Array(10);
+      new DataView(value.buffer).setUint32(0, seconds, true);
+      h.input.set(C.timers, value);
+    };
+    async function sample(
+      seconds: number,
+      newConnection = false,
+      elapsed = 1000,
+    ) {
+      if (newConnection) h.state.generation++;
+      clocks.monotonic += elapsed;
+      clocks.wall += elapsed;
+      setUptime(seconds);
+      return h.controller.load(
+        { ...key, generation: h.state.generation },
+        'MODES',
+      );
+    }
+    return { h, sample, setUptime, store, services, clocks, journal };
+  }
+
+  it('an absent ledger + legacy unacknowledged name blocks a direct modes save including both SET and EEPROM', async () => {
+    const { h, sample } = webBoard();
+    h.input.set(C.name, Uint8Array.from(encodeInavName('ReviewPending')));
+    const result = await sample(150);
+    expect(result).toMatchObject({
+      kind: 'LOADED',
+      writeBlocked: 'COLD_START',
+    });
+    if (result.kind !== 'LOADED') throw Error();
+    expect(
+      await h.controller.save(
+        key,
+        result.snapshot,
+        twoChanges(result.snapshot),
+      ),
+    ).toMatchObject({ kind: 'REJECTED', reason: 'COLD_START' });
+    expect(h.changes()).toEqual([]);
+  });
+
+  it('in the same document a same-UID genuine restart enrolls the original persisted state and enables ordinary verified saves across controllers', async () => {
+    const { h, sample, store, services } = webBoard();
+    await sample(120);
+    const result = await sample(2, true);
+    expect(result).toMatchObject({ kind: 'LOADED', writeBlocked: undefined });
+    if (result.kind !== 'LOADED') throw Error();
+    const k = { ...key, generation: h.state.generation };
+    expect(
+      await h.controller.save(k, result.snapshot, twoChanges(result.snapshot)),
+    ).toMatchObject({ kind: 'VERIFIED' });
+    expect(h.changes()).toEqual([C.setRange, C.setRange, C.eeprom]);
+    const otherPage = fixture(
+      createBoardSaveJournal(),
+      new InavColdBaseline(services),
+    );
+    otherPage.input.set(C.ranges, h.input.get(C.ranges)!);
+    const old = await otherPage.load('CONFIGURATIONS');
+    expect(
+      await otherPage.controller.save(key, old, { ...old, name: [67] }),
+    ).toMatchObject({ kind: 'VERIFIED' });
+    expect([...store]).toHaveLength(1);
+  });
+
+  it.each([
+    ['same connection', 100, 1, false, 1000],
+    ['ordinary reconnect', 100, 104, true, 4000],
+    ['counter wrap at 32-bit micros', 4292, 2, true, 4500],
+    ['counter wrap at 32-bit seconds', 0xfffffffe, 1, true, 4500],
+    ['unobserved long interval', 200, 1, true, 3600000],
+  ] as const)(
+    'does not infer a reboot from %s',
+    async (_label, before, after, reconnect, ms) => {
+      const { sample, store, h } = webBoard();
+      await sample(before);
+      expect(await sample(after, reconnect, ms)).toMatchObject({
+        kind: 'LOADED',
+        writeBlocked: 'COLD_START',
+      });
+      expect(store.size).toBe(0);
+      expect(h.changes()).toEqual([]);
+    },
+  );
+
+  it('neither a different board nor a fresh document can use an earlier observation as reboot evidence', async () => {
+    const { h, sample, services, store } = webBoard();
+    await sample(100);
+    h.input.set(C.uid, bytes(9, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+    expect(await sample(1, true)).toMatchObject({ writeBlocked: 'COLD_START' });
+    const otherPage = fixture(
+      createBoardSaveJournal(),
+      new InavColdBaseline(services),
+    );
+    otherPage.input.set(C.timers, new Uint8Array(10));
+    expect(await otherPage.controller.load(key, 'MODES')).toMatchObject({
+      writeBlocked: 'COLD_START',
+    });
+    expect(store.size).toBe(0);
+  });
+
+  it('detects a subsequent legacy or external RAM change in another section and can requalify after another cold boot', async () => {
+    const { h, sample, store } = webBoard();
+    await sample(120);
+    const result = await sample(3, true);
+    if (result.kind !== 'LOADED') throw Error();
+    const k = { ...key, generation: h.state.generation };
+    h.input.set(C.name, bytes(66));
+    expect(
+      await h.controller.save(k, result.snapshot, twoChanges(result.snapshot)),
+    ).toMatchObject({ kind: 'REJECTED', reason: 'COLD_START' });
+    expect(h.changes()).toEqual([]);
+    expect(store.size).toBe(0);
+    await sample(75);
+    h.input.set(C.name, bytes(65));
+    expect(await sample(2, true)).toMatchObject({
+      kind: 'LOADED',
+      writeBlocked: undefined,
+    });
+  });
+
+  it('preserves an existing v1 pending review while cold qualifying and never lets another section commit it', async () => {
+    const { h, sample, journal } = webBoard();
+    const record = journal.record(
+      'INAV:0102030405060708090a0b0c',
+      'CONFIGURATIONS',
+    );
+    await sample(150);
+    const modes = await sample(1, true);
+    expect(modes).toMatchObject({
+      kind: 'LOADED',
+      pendingSection: 'CONFIGURATIONS',
+      writeBlocked: undefined,
+    });
+    if (modes.kind !== 'LOADED') throw Error();
+    expect(
+      await h.controller.save(
+        { ...key, generation: h.state.generation },
+        modes.snapshot,
+        twoChanges(modes.snapshot),
+      ),
+    ).toMatchObject({ kind: 'REJECTED', reason: 'REVIEW' });
+    expect(h.changes()).toEqual([]);
+    expect(journal.read('INAV:0102030405060708090a0b0c')).toEqual(record);
+  });
+  it('keeps the current editor readable if the uptime proof command is malformed or unsupported', async () => {
+    const { h, store } = webBoard();
+    h.input.set(C.timers, bytes(100));
+    expect(await h.controller.load(key, 'CONFIGURATIONS')).toMatchObject({
+      kind: 'LOADED',
+      writeBlocked: 'COLD_START',
+    });
+    h.inject.before = command => {
+      if (command === C.timers) throw { code: 'MSP_REMOTE_ERROR' };
+    };
+    expect(await h.controller.load(key, 'PORTS')).toMatchObject({
+      kind: 'LOADED',
+      writeBlocked: 'COLD_START',
+    });
+    expect(h.changes()).toEqual([]);
+    expect(store.size).toBe(0);
+  });
+
+  it('rechecks the other persisted sections before EEPROM even when a change came after the first SET', async () => {
+    const { h, sample, journal } = webBoard();
+    await sample(120);
+    const result = await sample(1, true);
+    if (result.kind !== 'LOADED') throw Error();
+    h.inject.after = command => {
+      if (command === C.setRange) h.input.set(C.name, bytes(66));
+    };
+    expect(
+      await h.controller.save(
+        { ...key, generation: h.state.generation },
+        result.snapshot,
+        twoChanges(result.snapshot),
+      ),
+    ).toMatchObject({ kind: 'RAM_PARTIAL' });
+    expect(h.changes()).toEqual([C.setRange, C.setRange]);
+    expect(journal.read('INAV:0102030405060708090a0b0c')?.section).toBe(
+      'MODES',
+    );
   });
 });

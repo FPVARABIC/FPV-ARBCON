@@ -1,30 +1,41 @@
 import {MspPayloadReader} from './MspPayloadReader';
 
-export interface MspBatteryConfiguration {readonly minCellCentivolts: number; readonly maxCellCentivolts: number; readonly warningCellCentivolts: number; readonly capacityMah: number; readonly voltageMeterSource: number; readonly currentMeterSource: number}
+export interface MspBatteryConfiguration {
+  readonly minCellCentivolts: number;
+  readonly maxCellCentivolts: number;
+  readonly warningCellCentivolts: number;
+  readonly capacityMah: number;
+  readonly voltageMeterSource: number;
+  readonly currentMeterSource: number;
+  /** Only present when one or more limits came from the rounded legacy fields. */
+  readonly thresholdDecimals?: Readonly<Record<'min' | 'max' | 'warning', 1 | 2>>;
+}
 export interface MspVoltageMeterConfiguration {readonly id: number; readonly sensorType: number; readonly scale: number; readonly divider: number; readonly multiplier: number}
 export interface MspCurrentMeterConfiguration {readonly id: number; readonly sensorType: number; readonly scale: number; readonly offset: number}
 export interface MspPowerConfigurationSnapshot {readonly writeContractUnverified?: true; readonly batteryProfile?: {readonly count: number; readonly index: number}; readonly battery: MspBatteryConfiguration; readonly voltageMeters: readonly MspVoltageMeterConfiguration[]; readonly currentMeters: readonly MspCurrentMeterConfiguration[]}
 
-/**
- * READS THE BATTERY CONFIGURATION AS SENT.
- *
- * This demanded exactly 13 bytes. Betaflight reads the nine fields
- * positionally with no length check at all (src/js/msp/MSPHelper.js,
- * `case MSPCodes.MSP_BATTERY_CONFIG`), so a firmware one byte longer or
- * shorter still opens its Power tab. Ours refused to open at all - on the
- * screen that carries cell-count and low-voltage warning settings.
- *
- * Betaflight's own handler reads the legacy u8 decivolt fields first and
- * then OVERWRITES them with the u16 centivolt fields that follow; the
- * three skipped reads below are those same legacy bytes, and the u16
- * fields are what this app keeps.
- */
 export function decodeBatteryConfiguration(payload: Uint8Array): MspBatteryConfiguration {
-  const reader = new MspPayloadReader(payload, {lenient: true});
-  reader.readU8(); reader.readU8(); reader.readU8();
-  const capacityMah = reader.readU16LE(); const voltageMeterSource = reader.readU8(); const currentMeterSource = reader.readU8();
-  const minCellCentivolts = reader.readU16LE(); const maxCellCentivolts = reader.readU16LE(); const warningCellCentivolts = reader.readU16LE();
-  return Object.freeze({minCellCentivolts, maxCellCentivolts, warningCellCentivolts, capacityMah, voltageMeterSource, currentMeterSource});
+  const reader = new MspPayloadReader(payload);
+  const legacyMin = reader.readU8();
+  const legacyMax = reader.readU8();
+  const legacyWarning = reader.readU8();
+  const capacityMah = reader.readU16LE();
+  const voltageMeterSource = reader.readU8();
+  const currentMeterSource = reader.readU8();
+
+  // The fixed header uses tenths of a volt. Each complete extension field
+  // supersedes its own legacy value, even when the precise value is zero.
+  const min = reader.remaining() >= 2 ? 2 : 1;
+  const minCellCentivolts = min === 2 ? reader.readU16LE() : legacyMin * 10;
+  const max = reader.remaining() >= 2 ? 2 : 1;
+  const maxCellCentivolts = max === 2 ? reader.readU16LE() : legacyMax * 10;
+  const warning = reader.remaining() >= 2 ? 2 : 1;
+  const warningCellCentivolts = warning === 2 ? reader.readU16LE() : legacyWarning * 10;
+  return Object.freeze({
+    minCellCentivolts, maxCellCentivolts, warningCellCentivolts, capacityMah,
+    voltageMeterSource, currentMeterSource,
+    ...(warning === 1 ? {thresholdDecimals: Object.freeze({min, max, warning} as const)} : {}),
+  });
 }
 
 export function decodeVoltageMeterConfiguration(payload: Uint8Array): readonly MspVoltageMeterConfiguration[] {

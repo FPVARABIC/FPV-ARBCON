@@ -1,7 +1,7 @@
 jest.mock('../../platforms/react-native/transport/native/NativeUsbSerialTransport');
 
 import React from 'react';
-import {Text} from 'react-native';
+import {Platform, Text} from 'react-native';
 import ReactTestRenderer, {act} from 'react-test-renderer';
 import '../../i18n';
 import {readFileSync} from 'node:fs';
@@ -89,6 +89,26 @@ async function flushAsyncEffects(rounds = 8): Promise<void> {
     }
   });
 }
+
+it('explains the separate web restore connection and leaves its two write controls disabled', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'web');
+  try {
+    const {renderer} = await renderScreen();
+    try {
+      await press(renderer, 'firmware-step-flash');
+      expect(allText(renderer)).toContain('ثم راجع أوامر الملف وأدخلها في الطرفية');
+      await press(renderer, 'toggle-advanced-flash-options');
+      const afterFlash = renderer.root.findByProps({label: 'استعادة الإعدادات بعد التفليش'});
+      expect(afterFlash.props.disabled).toBe(true);
+      expect(afterFlash.props.value).toBe(false);
+      expect(renderer.root.findByProps({title: 'استعادة Backup CLI من ملف'}).props.disabled).toBe(true);
+    } finally {
+      act(() => renderer.unmount());
+    }
+  } finally {
+    platform.restore();
+  }
+});
 
 describe('FirmwareFlasherScreen', () => {
   /**

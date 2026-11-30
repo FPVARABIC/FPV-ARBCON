@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,7 +64,7 @@ import { StickyActionBar } from '../components/editing';
 import {classifyGpsPositionQuality, type GpsPositionQuality} from '../../core';
 
 export interface GpsControllerPort {
-  load(sessionKey: SetupUiSessionKey): Promise<GpsLoadOutcome>;
+  load(sessionKey: SetupUiSessionKey, signal?: AbortSignal): Promise<GpsLoadOutcome>;
   save(
     sessionKey: SetupUiSessionKey,
     original: GpsConfigurationSnapshot,
@@ -276,11 +277,12 @@ export default function GpsScreen({
   const { width, fontScale } = useWindowDimensions();
   const wide = width / Math.max(1, fontScale) >= 620;
   const sessionId = sessionKey?.sessionId ?? '';
+  const generation = sessionKey?.generation;
   const ownership = useMspOwnershipState(sessionId);
   const identification = useMspIdentificationState(sessionId);
   const ownershipRef = useRef(ownership);
   ownershipRef.current = ownership;
-  const loadedIdentityRef = useRef<string | undefined>(undefined);
+  const completedLoadRef = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
 
   const [phase, setPhase] = useState<Phase>('IDLE');
@@ -308,8 +310,10 @@ export default function GpsScreen({
     return acquireGpsDetailTelemetry(sessionKey);
   }, [active, identification.status, ownership, sessionKey]);
 
-  useEffect(() => {
-    if (!configurationAvailable || !active || sessionKey === undefined || ownership !== 'ACTIVE') return;
+  // Revoke a status read in the same commit that hides its panel. The current
+  // frame can settle, but its owner must not start the next configuration read.
+  useLayoutEffect(() => {
+    if (!configurationAvailable || !active || generation === undefined || ownership !== 'ACTIVE') return;
     if (
       identification.status === 'IDLE' ||
       identification.status === 'RUNNING'
@@ -317,20 +321,19 @@ export default function GpsScreen({
       setPhase('LOADING');
       return;
     }
-    const loadIdentity = `${sessionKey.sessionId}:${sessionKey.generation}:${reloadToken}`;
-    // A hidden tab remains mounted. Returning to it must preserve an
-    // unsaved draft; only an explicit reload or a genuinely new physical
-    // session may replace the operator's edits.
-    if (loadedIdentityRef.current === loadIdentity) return;
-    loadedIdentityRef.current = loadIdentity;
+    const loadIdentity = `${sessionId}:${generation}:${reloadToken}`;
+    if (completedLoadRef.current === loadIdentity) return;
+    const lifetime = new AbortController();
     setPhase('LOADING');
     setLoadOutcome(undefined);
     setSaveOutcome(undefined);
     controller
-      .load(sessionKey)
+      .load({ sessionId, generation }, lifetime.signal)
       .then(outcome => {
-        if (!mountedRef.current || loadedIdentityRef.current !== loadIdentity)
-          return;
+        if (lifetime.signal.aborted || outcome.kind === 'CANCELLED') return;
+        // A completed baseline survives visiting the map, including its draft.
+        // An interrupted initial read must restart when status is opened again.
+        completedLoadRef.current = loadIdentity;
         setLoadOutcome(outcome);
         if (outcome.kind === 'LOADED') {
           setSnapshot(outcome.snapshot);
@@ -343,11 +346,12 @@ export default function GpsScreen({
         }
       })
       .catch(error => {
-        if (!mountedRef.current || loadedIdentityRef.current !== loadIdentity)
-          return;
+        if (lifetime.signal.aborted) return;
+        completedLoadRef.current = loadIdentity;
         setLoadOutcome({ kind: 'FAILED', error });
         setPhase('ERROR');
       });
+    return () => lifetime.abort();
   }, [
     active,
     controller,
@@ -355,7 +359,8 @@ export default function GpsScreen({
     identification.status,
     ownership,
     reloadToken,
-    sessionKey,
+    sessionId,
+    generation,
   ]);
 
   const rawTelemetry = useTelemetryValue<MspDetailedGps>(

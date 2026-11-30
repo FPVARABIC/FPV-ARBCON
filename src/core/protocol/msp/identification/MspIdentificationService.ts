@@ -54,7 +54,15 @@ function decodeFamilyBoard(payload: Uint8Array, profile: WorkspaceProfile) {
  * satisfies this interface (or the more permissive optional-params
  * version) by plain structural typing.
  */
+export interface ConfigurationWriteFence {
+  run<T>(section: string, operation: (requester: MspRequester) => Promise<T>): Promise<T>;
+  assertRequest(command: number, options: MspRequestOptions): void;
+}
+
 export interface MspRequester {
+  configurationWriteFence?: ConfigurationWriteFence;
+  /** Release only after the sensor controller observes the board finish calibration. */
+  completeObservedCalibration?(): void;
   request(command: number, payload: Uint8Array, options: MspRequestOptions): Promise<MspFrame>;
 }
 

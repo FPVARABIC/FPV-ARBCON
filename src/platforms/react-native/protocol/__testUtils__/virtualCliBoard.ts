@@ -64,6 +64,7 @@ export interface VirtualCliOptions {
    * half of one.
    */
   readonly truncateDiffAfter?: number;
+  readonly saveResponse?: string;
 }
 
 type DataListener = (event: {sessionId: string; dataBase64: string}) => void;
@@ -96,12 +97,14 @@ export class VirtualCliBoard {
   private readonly chunking: number | 'whole' | ((remaining: number) => number);
   private readonly eol: string;
   private readonly truncateDiffAfter?: number;
+  private readonly saveResponse: string;
   silent: boolean;
   private listeners = new Set<DataListener>();
   private sessionId = 'virtual-cli-1';
   private pending = '';
 
   constructor(options: VirtualCliOptions) {
+    this.saveResponse = options.saveResponse ?? `\r\nSaving${PROMPT}`;
     this.settings = new Map(options.settings);
     this.persisted = new Map(options.settings);
     // Heading TEXT only; the `\r\n# ` prefix is added when printed,
@@ -244,7 +247,7 @@ export class VirtualCliBoard {
     if (command.toLowerCase() === 'save') {
       this.sawSave = true;
       this.persisted = new Map(this.settings);
-      return `\r\nSaving${PROMPT}`;
+      return this.saveResponse;
     }
     if (command.toLowerCase() === 'exit') {
       return `${PROMPT}`;

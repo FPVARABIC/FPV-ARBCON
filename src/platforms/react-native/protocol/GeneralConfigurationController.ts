@@ -342,6 +342,7 @@ export class GeneralConfigurationController {
         readbackError?: unknown;
         rebootAcknowledged: boolean;
       }>({
+        writesConfiguration: 'configuration',
         id: `configuration:save:${sessionKey.sessionId}:${sessionKey.generation}`,
         sessionEffect: 'EXPECT_REBOOT',
         validate: context =>

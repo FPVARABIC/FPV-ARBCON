@@ -149,6 +149,7 @@ export function WebAlertHost(): React.JSX.Element | null {
     if (!current) return;
     const dialog = dialogRef.current;
     const opener = document.activeElement;
+    const openerId = opener?.id;
     const actions = dialog?.querySelectorAll<HTMLElement>(
       'button, [role="button"]',
     );
@@ -191,10 +192,18 @@ export function WebAlertHost(): React.JSX.Element | null {
       dialog?.close();
       if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
         opener.focus({preventScroll: true});
-      } else {
-        document
-          .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-          ?.focus({preventScroll: true});
+        if (document.activeElement === opener) return;
+      }
+      // Resizing replaces the rail with the strip, or vice versa. Focus the
+      // same destination and let the browser reveal it in the new scroll area.
+      const replacement = openerId ? document.getElementById(openerId) : null;
+      if (replacement && replacement !== opener) {
+        replacement.focus();
+        if (document.activeElement === replacement) return;
+      }
+      for (const tab of document.querySelectorAll<HTMLElement>('[role="tab"][aria-selected="true"]')) {
+        tab.focus();
+        if (document.activeElement === tab) break;
       }
     };
   }, [current]);

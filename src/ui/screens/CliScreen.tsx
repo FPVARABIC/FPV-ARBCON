@@ -92,6 +92,8 @@ export default function CliScreen({
   const [history, setHistory] = useState<readonly string[]>([]);
   const [historyCursor, setHistoryCursor] = useState(-1);
   const [failure, setFailure] = useState<string>();
+  const [reviewRequired, setReviewRequired] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [hasCliError, setHasCliError] = useState(false);
   const [status, setStatus] = useState(
     'ابدأ جلسة CLI صريحة. ستتوقف التليمترية مؤقتًا حتى الخروج.',
@@ -232,21 +234,29 @@ export default function CliScreen({
   }, [cli, sessionKey]);
 
   const isOpen = phase !== 'IDLE';
-  const canSend = phase === 'ACTIVE' && command.trim().length > 0;
+  const canSend = phase === 'ACTIVE' && !reviewing && command.trim().length > 0;
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (reviewRaw = false) => {
     if (!sessionKey || !active || cli.getPhase() !== 'IDLE') return;
     setFailure(undefined);
+    setReviewRequired(false);
+    setReviewing(false);
     setHasCliError(false);
     setHistory([]);
     setHistoryCursor(-1);
     setStatus('إيقاف استطلاع MSP وحجز الرابط ثم انتظار CLI prompt…');
     onCliBusyChange(true);
     try {
-      await cli.begin(sessionKey);
+      if (reviewRaw) await cli.begin(sessionKey, true);
+      else await cli.begin(sessionKey);
+      setReviewing(reviewRaw);
       sync();
-      setStatus('الجلسة جاهزة. لن يُرسل save إلا من زر الحفظ الصريح.');
+      setStatus(reviewRaw
+        ? 'اقرأ تقرير diff all الحالي ثم اختر تثبيت الإعدادات المعروضة أو الخروج دون حفظ.'
+        : 'الجلسة جاهزة. لن يُرسل save إلا من زر الحفظ الصريح.');
     } catch (error) {
+      setReviewRequired(typeof error === 'object' && error !== null &&
+        'code' in error && error.code === 'RAW_REVIEW_REQUIRED');
       setFailure(errorText(error));
       sync();
       onCliBusyChange(false);
@@ -330,8 +340,10 @@ export default function CliScreen({
 
   const confirmSave = useCallback(() => {
     Alert.alert(
-      'حفظ وإعادة تشغيل المتحكم',
-      'سيُرسل الأمر save الآن، ثم قد ينقطع USB أثناء إعادة تشغيل Flight Controller. هل راجعت diff all؟',
+      reviewing ? 'تثبيت إعدادات المعاملة المعلّقة' : 'حفظ وإعادة تشغيل المتحكم',
+      reviewing
+        ? 'سيُحفَظ كامل وضع الإعدادات الذي عرضته اللوحة في تقرير diff all. هل تعتمد هذه القيم للمعاملة السابقة؟'
+        : 'سيُرسل الأمر save الآن، ثم قد ينقطع USB أثناء إعادة تشغيل Flight Controller. هل راجعت diff all؟',
       [
         { text: 'إلغاء', style: 'cancel' },
         {
@@ -355,9 +367,8 @@ export default function CliScreen({
             setStatus(
               'أُرسل save → يُعاد تشغيل Flight Controller → جارٍ إعادة الاتصال…',
             );
-            cli
-              .saveAndClose()
-              .then(() => {
+            const saving = reviewing ? cli.saveAndClose(true) : cli.saveAndClose();
+            saving.then(() => {
                 setStatus(
                   'حُفظت الإعدادات ويُعاد تشغيل Flight Controller. سيعود الاتصال تلقائيًا خلال ثوانٍ.',
                 );
@@ -372,7 +383,7 @@ export default function CliScreen({
         },
       ],
     );
-  }, [cli, onCliBusyChange, sync]);
+  }, [cli, onCliBusyChange, reviewing, sync]);
 
   return (
     <View style={styles.root} testID="cli-screen">
@@ -400,10 +411,10 @@ export default function CliScreen({
             {!isOpen && sessionKey !== undefined && active ? (
               <Pressable
                 testID="cli-start"
-                onPress={() => start().catch(() => undefined)}
+                onPress={() => start(reviewRequired).catch(() => undefined)}
                 style={styles.retry}
               >
-                <Text style={styles.retryText}>إعادة محاولة الدخول</Text>
+                <Text style={styles.retryText}>{reviewRequired ? 'عرض الإعدادات المعلّقة للمراجعة' : 'إعادة محاولة الدخول'}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -448,8 +459,8 @@ export default function CliScreen({
                     testID="cli-clear-output"
                     accessibilityRole="button"
                     accessibilityLabel="مسح العرض"
-                    accessibilityState={{disabled: phase !== 'ACTIVE'}}
-                    disabled={phase !== 'ACTIVE'}
+                    accessibilityState={{disabled: phase !== 'ACTIVE' || reviewing}}
+                    disabled={phase !== 'ACTIVE' || reviewing}
                     style={state => {
                       const {pressed, hovered} = readInteraction(state);
                       return [
@@ -502,7 +513,7 @@ export default function CliScreen({
                   onSubmitEditing={() =>
                     runCommand(command).catch(() => undefined)
                   }
-                  editable={phase === 'ACTIVE'}
+                  editable={phase === 'ACTIVE' && !reviewing}
                   autoCapitalize="none"
                   autoCorrect={false}
                   placeholder="مثال: get gyro_lpf1_static_hz"
@@ -561,7 +572,7 @@ export default function CliScreen({
                   <Pressable
                     key={item.command}
                     testID={`cli-quick-${item.command}`}
-                    disabled={phase !== 'ACTIVE'}
+                    disabled={phase !== 'ACTIVE' || reviewing}
                     onPress={() =>
                       runCommand(item.command).catch(() => undefined)
                     }
@@ -579,10 +590,15 @@ export default function CliScreen({
 
             <View style={styles.decision}>
               <View style={styles.decisionCopy}>
+                {reviewing && phase !== 'IDLE' && (
+                  <Text style={styles.hint} accessibilityRole="alert">
+                    فتحتَ معاملة سابقة للمراجعة. راجع مخرجات diff all قبل اعتماد الإعدادات الكاملة.
+                  </Text>
+                )}
                 <Text style={styles.sectionTitle}>إنهاء الجلسة</Text>
                 <Text style={styles.hint}>
-                  الخروج دون حفظ يتراجع عن التعديلات المؤقتة. save يثبتها ويعيد
-                  تشغيل المتحكم.
+                  يرسل زر الخروج أمر exit. إذا بقي تعديل غير محسوم فستطلب الطرفية مراجعته.
+                  يثبّت زر الحفظ الإعدادات ويعيد تشغيل المتحكم.
                 </Text>
               </View>
               <View style={styles.decisionActions}>

@@ -884,6 +884,7 @@ export class SensorsConfigurationController {
         client,
         scheduler,
       ).execute<SensorsHardwareSaveOutcome>({
+        writesConfiguration: 'sensors',
         id: `sensors:hardware:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>
@@ -1295,6 +1296,7 @@ export class SensorsConfigurationController {
         client,
         scheduler,
       ).execute<SensorsCalibrationOutcome>({
+        writesConfiguration: 'sensors',
         id: `sensors:calibrate:${target}:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>
@@ -1437,12 +1439,16 @@ export class SensorsConfigurationController {
             return {kind: 'START_NOT_OBSERVED' as const};
           }
 
-          return this.watchCalibration(target, key, client, epoch, requester, {
+          const completion = await this.watchCalibration(target, key, client, epoch, requester, {
             signal,
             startedAt,
             accBlockerWasSet,
             onProgress,
           });
+          if (completion.kind === 'SUCCEEDED' || completion.kind === 'NO_MOVEMENT_DETECTED') {
+            requester.completeObservedCalibration?.();
+          }
+          return completion;
         },
       });
       if (outcome.status === 'SUCCEEDED') return outcome.result;
@@ -1720,6 +1726,7 @@ export class SensorsConfigurationController {
         client,
         scheduler,
       ).execute<SensorsSaveOutcome<TOwned>>({
+        writesConfiguration: 'sensors',
         id: `sensors:${spec.operation}:${key.sessionId}:${key.generation}`,
         sessionEffect: 'KEEP_SESSION',
         validate: context =>

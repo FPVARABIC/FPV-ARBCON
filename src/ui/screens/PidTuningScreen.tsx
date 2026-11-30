@@ -33,7 +33,7 @@
  * subsystem already pinned to firmware source, and it is gone.
  */
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useTranslation} from 'react-i18next';
 import {
   createPidTuningDraft, pidTuningDraftsEqual, validatePidTuningDraft,
@@ -175,6 +175,8 @@ function saveMessage(outcome: PidSaveOutcome): {text: string; warning: boolean} 
     case 'FAILED': return {text: 'فشل الحفظ قبل تأكيد الاستمرار. لم يدّع التطبيق نجاحًا.', warning: true};
   }
 }
+const webProfileReview = 'لاستئناف الحفظ، اتبع خطوات التحقق من إعادة تشغيل اللوحة في «مراجعة تعديل سابق» بهذه الشاشة.';
+
 /**
  * Switching profiles is not saving, so it gets its own copy.
  *
@@ -184,7 +186,9 @@ function saveMessage(outcome: PidSaveOutcome): {text: string; warning: boolean} 
  */
 function profileSwitchMessage(outcome: PidProfileSwitchOutcome): {text: string; warning: boolean} {
   switch (outcome.kind) {
-    case 'SWITCHED': return {text: 'تم تفعيل الملف المطلوب، وأعيدت قراءة قيمه من متحكم الطيران.', warning: false};
+    case 'SWITCHED': return Platform.OS === 'web'
+      ? {text: `الملف المطلوب نشط الآن في الذاكرة العاملة، وقد طابقت القراءة اختيارك. ${webProfileReview}`, warning: true}
+      : {text: 'تم تفعيل الملف المطلوب، وأعيدت قراءة قيمه من متحكم الطيران.', warning: false};
     case 'NOT_APPLIED': return {text: 'أقرّ المتحكم الأمر لكنه ما زال يعمل على الملف السابق. لم يتغيّر شيء؛ أعد المحاولة أو تحقق من البرنامج الثابت.', warning: true};
     case 'UNCONFIRMED': return {text: 'لم تتأكد نتيجة تبديل الملف. أعد القراءة قبل الاعتماد على القيم المعروضة.', warning: true};
     case 'REJECTED': return {text: blockMessage(outcome.reason), warning: true};
@@ -304,7 +308,10 @@ function profileResetMessage(outcome: PidProfileResetOutcome): {text: string; wa
           ? `تعذّر التحقق من: ${resetResourceList(outcome.verificationGaps.map(gap => gap.resource))}`
             + ' لأن قراءتها لم تُجب، ولا ندّعي صحتها. '
           : '')
-        + 'بقية الحقول لم نقرأها ولا ندّعي صحتها. الأمر نفسه لا يحفظ حفظًا دائمًا؛ احفظ إن أردت بقاءه بعد فصل البطارية.',
+        + 'بقية الحقول لم نقرأها ولا ندّعي صحتها. '
+        + (Platform.OS === 'web'
+          ? `تبقى قيم المصنع مؤقّتة في هذه الجلسة. ${webProfileReview}`
+          : 'الأمر نفسه لا يحفظ حفظًا دائمًا؛ احفظ إن أردت بقاءه بعد فصل البطارية.'),
       warning: true,
     };
     case 'READBACK_MISMATCH': return {text: `القراءة بعد الإعادة لا تطابق قيم المصنع في ${outcome.fields.length} حقلًا. لم يُدّع نجاح.`, warning: true};

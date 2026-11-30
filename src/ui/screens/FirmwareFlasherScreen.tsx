@@ -245,6 +245,8 @@ const EMPTY_BUILD_OPTIONS: FirmwareBuildOptions = {
 };
 const MAX_LOG_LINES = 60;
 const MAX_CLI_BACKUP_BYTES = 1024 * 1024;
+const webRestoreNotice =
+  'تفتح الاستعادة من أداة التحديث اتصالًا مستقلًا يتطلب التحقق من إعادة تشغيل اللوحة. تتوفر النسخة الاحتياطية كملف. لتطبيق أوامرها يدويًا، تحقّق من الجلسة في شاشة الإعداد ثم راجع أوامر الملف وأدخلها في الطرفية.';
 const FLASH_BAUD_RATES = [57600, 115200, 230400, 256000, 460800, 921600] as const;
 
 function errorMessage(error: unknown): string {
@@ -476,7 +478,7 @@ export default function FirmwareFlasherScreen({
   const [baudRate, setBaudRate] = useState<number>(256000);
   const [backupMode, setBackupMode] = useState<BackupMode>('ask');
   const [backupThisRun, setBackupThisRun] = useState(true);
-  const [restoreAfterFlash, setRestoreAfterFlash] = useState(true);
+  const [restoreAfterFlash, setRestoreAfterFlash] = useState(Platform.OS !== 'web');
 
   const [propsRemoved, setPropsRemoved] = useState(false);
   const [usbPowerOnly, setUsbPowerOnly] = useState(false);
@@ -2985,7 +2987,7 @@ export default function FirmwareFlasherScreen({
             <FirmwareSection title="خيارات التفليش والاستعادة" caption="الإعدادات الافتراضية هي المسار الموصى به؛ التفاصيل المتقدمة متاحة عند الحاجة.">
               <FirmwareNotice
                 title="الإعداد الآمن الموصى به"
-                text="مسح انتقائي، دخول Bootloader تلقائي، Baud تلقائي، ونسخة CLI لهذا التشغيل مع استعادتها بعد النجاح."
+                text={Platform.OS === 'web' ? webRestoreNotice : 'مسح انتقائي، دخول Bootloader تلقائي، Baud تلقائي، ونسخة CLI لهذا التشغيل مع استعادتها بعد النجاح.'}
                 tone="success"
               />
               <FirmwareButton
@@ -3056,12 +3058,12 @@ export default function FirmwareFlasherScreen({
               ) : null}
               <FirmwareToggle
                 label="استعادة الإعدادات بعد التفليش"
-                detail="تُستعاد نسخة الذاكرة فقط إذا نجح التفليش وعاد المنفذ؛ save لا يُرسل عند أي خطأ CLI."
+                detail={Platform.OS === 'web' ? 'الاستعادة الآلية من منفذ التحديث غير مؤهّلة على الويب.' : 'تُستعاد نسخة الذاكرة فقط إذا نجح التفليش وعاد المنفذ؛ save لا يُرسل عند أي خطأ CLI.'}
                 value={restoreAfterFlash}
                 onValueChange={setRestoreAfterFlash}
-                disabled={isBusy || backupMode === 'never'}
+                disabled={isBusy || backupMode === 'never' || Platform.OS === 'web'}
               />
-              <FirmwareButton title="استعادة Backup CLI من ملف" onPress={restoreLocalBackup} disabled={isBusy || serialDevices.length === 0} tone="secondary" />
+              <FirmwareButton title="استعادة Backup CLI من ملف" onPress={restoreLocalBackup} disabled={isBusy || serialDevices.length === 0 || Platform.OS === 'web'} tone="secondary" />
                 </>
               ) : null}
             </FirmwareSection>

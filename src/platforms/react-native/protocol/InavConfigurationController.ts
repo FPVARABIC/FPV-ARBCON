@@ -31,6 +31,11 @@ import {
 } from './motorConfigurationInterlock';
 import { isMotorTestSessionActive } from './motorTestCapability';
 import { createBoardSaveJournal } from './boardSaveJournal';
+import { createInavColdBaseline } from './inavColdBaseline';
+import {
+  InavColdStartRequired,
+  type InavColdBaseline,
+} from './inavColdBaselineGuard';
 import {
   BoardSaveJournalError,
   type BoardSaveJournal,
@@ -61,6 +66,7 @@ type Reason =
   | 'ARMED'
   | 'ARM_UNKNOWN'
   | 'STALE'
+  | 'COLD_START'
   | 'BOARD_ID'
   | 'JOURNAL'
   | 'REVIEW'
@@ -70,7 +76,7 @@ export type InavEditorResult =
       kind: 'LOADED' | 'VERIFIED' | 'NO_CHANGES';
       snapshot: InavConfiguration;
       pendingSection?: InavSection;
-      writeBlocked?: 'BOARD_ID' | 'JOURNAL';
+      writeBlocked?: 'BOARD_ID' | 'JOURNAL' | 'COLD_START';
     }
   | { kind: 'REJECTED'; reason: Reason }
   | {
@@ -89,6 +95,7 @@ class Blocked extends Error {
   }
 }
 function reasonFor(error: unknown): Reason {
+  if (error instanceof InavColdStartRequired) return 'COLD_START';
   if (
     error instanceof Blocked ||
     error instanceof InavConfigurationError ||
@@ -122,6 +129,7 @@ export class InavConfigurationController {
   private readonly motors;
   private readonly owners = new WeakMap<InavConfiguration, Connection>();
   private readonly journal: BoardSaveJournal;
+  private readonly coldBaseline?: InavColdBaseline;
   private readonly reviewed = new WeakMap<InavConfiguration, string>();
   private readonly uidCache = new WeakMap<
     Client,
@@ -132,9 +140,11 @@ export class InavConfigurationController {
   constructor(
     options: ModesConfigurationControllerOptions & {
       journal?: BoardSaveJournal;
+      coldBaseline?: InavColdBaseline;
     } = {},
   ) {
     this.journal = options.journal ?? createBoardSaveJournal();
+    this.coldBaseline = options.coldBaseline ?? createInavColdBaseline();
     this.coordinator = options.coordinator ?? mspSessionCoordinator;
     this.app = options.appStateOwner ?? setupAppStateTelemetryOwner;
     this.motors = options.isMotorTestActive ?? isMotorTestSessionActive;
@@ -345,7 +355,7 @@ export class InavConfigurationController {
         };
         check();
         let pending: ReturnType<InavConfigurationController['readPending']>;
-        let writeBlocked: 'JOURNAL' | 'BOARD_ID' | undefined;
+        let writeBlocked: 'JOURNAL' | 'BOARD_ID' | 'COLD_START' | undefined;
         const snapshot = await this.exclusive(
           key,
           captured,
@@ -355,6 +365,19 @@ export class InavConfigurationController {
             if (uid) {
               try {
                 pending = this.readPending(uid);
+                const guard = this.coldBaseline;
+                if (guard && !guard.hasBaseline(uid)) {
+                  const known = await this.journal.withLock(uid, () =>
+                    guard.observe(
+                      uid,
+                      captured.client,
+                      key.generation,
+                      requester,
+                      check,
+                    ),
+                  );
+                  if (!known) writeBlocked = 'COLD_START';
+                }
               } catch (error) {
                 if (!(error instanceof BoardSaveJournalError)) throw error;
                 writeBlocked = 'JOURNAL';
@@ -421,6 +444,18 @@ export class InavConfigurationController {
                 (confirmCurrent && !debt)
               )
                 throw new Blocked('REVIEW');
+              const guard = this.coldBaseline;
+              const known = await guard?.observe(
+                uid,
+                captured.client,
+                key.generation,
+                requester,
+                check,
+              );
+              if (guard) {
+                if (!known) throw new InavColdStartRequired();
+                await guard.verify(uid, known, requester, check, debt?.section);
+              }
               let transaction: BoardSaveRecord | undefined;
               const read = () =>
                 readInavConfiguration(base.kind, requester, check);
@@ -474,6 +509,8 @@ export class InavConfigurationController {
                 stage = 'ram-readback';
                 if (!inavConfigEqual(await read(), draft))
                   throw new Blocked('STALE');
+                if (guard && known)
+                  await guard.verify(uid, known, requester, check, base.kind);
                 const persistedToken = await write(
                   INAV_CONFIG.eeprom,
                   new Uint8Array(0),
@@ -483,6 +520,7 @@ export class InavConfigurationController {
                 const after = await read();
                 if (!inavConfigEqual(after, draft)) throw new Blocked('STALE');
                 check();
+                if (guard && known) await guard.saved(uid, known, after, check);
                 this.journal.clear(uid, persistedToken);
                 return after;
               } catch (error) {
