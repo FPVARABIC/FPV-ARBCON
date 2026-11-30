@@ -7,11 +7,11 @@ import {
   betaflightClockRecovery,
   type BetaflightClockTicket,
 } from '../../platforms/react-native/protocol/betaflightClockRecovery';
+import { isBetaflightSaveJournalChange } from '../../platforms/react-native/protocol/boardSaveJournal.web';
 import { Button } from '../components/controls';
 import { colors, spacing, typography } from '../theme';
 
 const unknownError = 'تعذّر التحقق من حالة المتحكم. أعد المحاولة.';
-const journalPrefix = 'fpv-arabic:pending-save:v1:BTFL:';
 
 export default function BetaflightRecoveryBanner({
   sessionKey,
@@ -58,7 +58,7 @@ export default function BetaflightRecoveryBanner({
       }
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key.startsWith(journalPrefix)) onChange();
+      if (isBetaflightSaveJournalChange(event.key)) onChange();
     };
     window.addEventListener('fpv-betaflight-save-journal', onChange);
     window.addEventListener('storage', onStorage);
@@ -80,6 +80,7 @@ export default function BetaflightRecoveryBanner({
     const run = async () => {
       if (!valid() || running.current || seen.stage === 'UNSUPPORTED') return;
       running.current = true;
+      let verified = false;
       setBusy(true);
       setMessage('');
       try {
@@ -87,7 +88,11 @@ export default function BetaflightRecoveryBanner({
           await betaflightClockRecovery.prepare(sessionKey, seen, valid);
         } else {
           await betaflightClockRecovery.verify(sessionKey, seen, valid);
+          verified = true;
           if (valid()) {
+            // Verification has already cleared this exact record under its board lock.
+            current.current = undefined;
+            setTicket(undefined);
             setMessage(
               seen.section === 'adoption'
                 ? 'أصبح الحفظ متاحًا بعد التحقق من إعادة تشغيل اللوحة.'
@@ -102,7 +107,7 @@ export default function BetaflightRecoveryBanner({
         running.current = false;
         if (mounted.current) {
           setBusy(false);
-          await refresh();
+          if (!verified) await refresh();
         }
       }
     };

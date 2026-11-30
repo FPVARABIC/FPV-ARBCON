@@ -191,7 +191,7 @@ async def run_case(args, helper, interlock, browser, mode):
                 # must not block a supported name change after the controller has cold-started.
                 page, bridge = await connect(context, url, helper)
                 try:
-                    report["recoveryQualification"] = await helper.qualify_new_betaflight_board(page, bridge, restart)
+                    report["recoveryQualification"] = await helper.qualify_new_betaflight_board(page, bridge, restart, section="PORTS")
                     await page.get_by_test_id("main-rail-CONFIGURATIONS").click()
                     mark = len(bridge.commands)
                     report["recovered_name_message"] = await request_name_save(page, "Cold control", True)

@@ -75,8 +75,7 @@ async def run(args):
                 evidence['coldReadName']=cold
                 assert cold==(original if args.expect=='protected' else attempted),evidence
                 if args.expect=='protected':
-                    await get('main-rail-SETUP').click()
-                    evidence['coldReadReconnectionQualification']=await harness.qualify_new_betaflight_board(page,wire,cold_restart)
+                    evidence['coldReadReconnectionQualification']=await harness.qualify_new_betaflight_board(page,wire,cold_restart,section='CONFIGURATIONS')
                     await get('main-rail-POWER').click()
                     await get('power-capacity-plus').click()
                     mark=len(wire.commands)

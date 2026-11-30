@@ -4,6 +4,7 @@ import type { MspRequestOptions } from '../../../core/protocol/mspClient';
 import { createBoardSaveJournal } from './boardSaveJournal';
 import {
   attachBetaflightWriteJournal,
+  getBetaflightColdOwner,
   readBetaflightPending,
   withBetaflightClockRecovery,
 } from './betaflightWriteJournal.web';
@@ -317,3 +318,26 @@ test.each([false, true])(
     expect((await readBetaflightPending(later))?.section).toBe('adoption');
   },
 );
+
+test('clean owner hint reads only current local UID and epoch and issues no MSP commands', async () => {
+  const board = new Board(1);
+  const journal = createBoardSaveJournal();
+  await qualify(board, journal);
+  board.calls.length = 0;
+  const uid = getBetaflightColdOwner(board);
+  expect(uid).toMatch(/^BTFL:/);
+  const other = new Board(2);
+  attachBetaflightWriteJournal(other, journal);
+  expect(getBetaflightColdOwner(other)).toBeUndefined();
+  const pending = journal.record(uid!, 'adoption', {
+    writes: [],
+    reads: [],
+    completePreimage: false,
+  });
+  expect(getBetaflightColdOwner(board)).toBeUndefined();
+  journal.clear(uid!, pending.token);
+  expect(getBetaflightColdOwner(board)).toBe(uid);
+  board.epoch++;
+  expect(getBetaflightColdOwner(board)).toBeUndefined();
+  expect(board.calls).toEqual([]);
+});

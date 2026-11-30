@@ -1,10 +1,18 @@
 import { Alert } from 'react-native';
 import type { MspRequester } from '../../../core/protocol/msp/identification/MspIdentificationService';
 import type { MspRequestOptions } from '../../../core/protocol/mspClient';
-import * as msp from '../../../core/protocol/msp/commands/mspCommands';
+import {
+  betaflightPersistenceEffect,
+  MSP2_COMMON_SERIAL_CONFIG,
+  MSP2_GET_TEXT,
+  MSP_BATTERY_CONFIG,
+  MSP_BOXIDS,
+  MSP_FC_VERSION,
+  MSP_FEATURE_CONFIG,
+  MSP_STATUS_EX,
+  MSP_TX_INFO,
+} from '../../../core/protocol/msp/commands/mspCommands';
 import { decodeSerialPorts } from '../../../core/protocol/msp/decoding/decodeSerialPorts';
-import * as led from '../../../core/protocol/msp/commands/ledStripCommands';
-import * as pid from '../../../core/protocol/msp/commands/pidProfileCommands';
 import { createBoardSaveJournal } from './boardSaveJournal.web';
 import {
   BoardSaveJournalError,
@@ -40,17 +48,6 @@ const groups: Record<string, string> = {
   cli: 'CLI',
   restore: 'استعادة النسخة الاحتياطية',
 };
-const setters = new Set<number>([
-  ...Object.entries({ ...msp, ...led, ...pid })
-    .filter(([name]) => /^MSP2?_(COMMON_)?SET_/.test(name))
-    .map(([, command]) => command),
-  pid.MSP_COPY_PROFILE,
-  msp.MSP_SELECT_SETTING,
-]);
-const calibrations = new Set<number>([
-  msp.MSP_ACC_CALIBRATION,
-  msp.MSP_MAG_CALIBRATION,
-]);
 const storage = createBoardSaveJournal();
 function notifyJournal() {
   if (
@@ -59,10 +56,6 @@ function notifyJournal() {
   )
     window.dispatchEvent(new Event('fpv-betaflight-save-journal'));
 }
-const admittedByClient = new WeakMap<
-  MspRequester,
-  WeakSet<MspRequestOptions>
->();
 const journals = new WeakMap<MspRequester, BoardSaveJournal>();
 // A persistent UID marker cannot certify what a previous application changed
 // after it owned the transport. Only the post-cold client in this document is
@@ -78,8 +71,8 @@ function ownsColdBoard(client: MspRequester, uid: string): boolean {
   return owner?.uid === uid && owner.epoch === epochOf(client);
 }
 
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+function hex(value: Uint8Array): string {
+  return Array.from(value, b => b.toString(16).padStart(2, '0')).join('');
 }
 function bytes(encoded: string): Uint8Array {
   return Uint8Array.from(encoded.match(/../g) ?? [], b => parseInt(b, 16));
@@ -115,10 +108,10 @@ function guardError(error: unknown): never {
   throw error;
 }
 const readable = new Set<number>([
-  msp.MSP2_COMMON_SERIAL_CONFIG,
-  msp.MSP_FEATURE_CONFIG,
-  msp.MSP2_GET_TEXT,
-  msp.MSP_BATTERY_CONFIG,
+  MSP2_COMMON_SERIAL_CONFIG,
+  MSP_FEATURE_CONFIG,
+  MSP2_GET_TEXT,
+  MSP_BATTERY_CONFIG,
 ]);
 const qualificationKey = (uid: string) => 'qualified-v1:' + uid;
 const isHex = (s: unknown): s is string =>
@@ -154,17 +147,16 @@ function key(command: number, payload = '') {
 // Only qualified, whole-field preimages may automatically discharge a debt.
 // Profile-indexed data, compound setters and CLI text require original-section review.
 function preimageKeys(w: Write): string[] | undefined {
-  if (w.command === msp.MSP2_COMMON_SET_SERIAL_CONFIG)
-    return [key(msp.MSP2_COMMON_SERIAL_CONFIG), key(msp.MSP_FEATURE_CONFIG)];
-  if (w.command === msp.MSP_SET_FEATURE_CONFIG)
-    return [key(msp.MSP_FEATURE_CONFIG)];
-  if (w.command === msp.MSP_SET_BATTERY_CONFIG)
-    return [key(msp.MSP_BATTERY_CONFIG)];
-  if (w.command === msp.MSP2_SET_TEXT && w.payload.length >= 4) {
+  const effect = betaflightPersistenceEffect(w.command);
+  if (effect === 'ports')
+    return [key(MSP2_COMMON_SERIAL_CONFIG), key(MSP_FEATURE_CONFIG)];
+  if (effect === 'features') return [key(MSP_FEATURE_CONFIG)];
+  if (effect === 'battery') return [key(MSP_BATTERY_CONFIG)];
+  if (effect === 'text' && w.payload.length >= 4) {
     const selector = w.payload.slice(0, 2);
     // 1/2: pilot and craft. PID/rate names depend on the active profile.
     if (selector === '01' || selector === '02')
-      return [key(msp.MSP2_GET_TEXT, selector)];
+      return [key(MSP2_GET_TEXT, selector)];
   }
   return undefined;
 }
@@ -182,14 +174,14 @@ async function readAnchor(
 ): Promise<Reading[]> {
   check?.();
   const serial = (
-    await client.request(msp.MSP2_COMMON_SERIAL_CONFIG, EMPTY, {
+    await client.request(MSP2_COMMON_SERIAL_CONFIG, EMPTY, {
       wireFormat: 'v2',
       beforeFirstDispatch: check,
     })
   ).payload;
   check?.();
   const features = (
-    await client.request(msp.MSP_FEATURE_CONFIG, EMPTY, {
+    await client.request(MSP_FEATURE_CONFIG, EMPTY, {
       wireFormat: 'v1',
       beforeFirstDispatch: check,
     })
@@ -207,13 +199,13 @@ async function readAnchor(
     return blocked(uncertain);
   return [
     {
-      command: msp.MSP2_COMMON_SERIAL_CONFIG,
+      command: MSP2_COMMON_SERIAL_CONFIG,
       payload: '',
       wireFormat: 'v2',
       value: hex(serial),
     },
     {
-      command: msp.MSP_FEATURE_CONFIG,
+      command: MSP_FEATURE_CONFIG,
       payload: '',
       wireFormat: 'v1',
       value: hex(features),
@@ -329,14 +321,11 @@ export function attachBetaflightWriteJournal(
   journal = storage,
 ): void {
   const admitted = new WeakSet<MspRequestOptions>();
-  admittedByClient.set(client, admitted);
   journals.set(client, journal);
   client.configurationWriteFence = {
     assertRequest(command, options) {
       if (
-        (command === msp.MSP_EEPROM_WRITE ||
-          setters.has(command) ||
-          calibrations.has(command)) &&
+        betaflightPersistenceEffect(command) !== 'none' &&
         !admitted.has(options)
       ) {
         throw new Error(uncertain);
@@ -377,8 +366,9 @@ export function attachBetaflightWriteJournal(
               completeObservedCalibration() {
                 if (
                   record &&
-                  record.betaflight?.writes.every(w =>
-                    calibrations.has(w.command),
+                  record.betaflight?.writes.every(
+                    w =>
+                      betaflightPersistenceEffect(w.command) === 'calibration',
                   )
                 ) {
                   journal.clear(uid, record.token);
@@ -387,16 +377,17 @@ export function attachBetaflightWriteJournal(
               },
               async request(command, payload, options) {
                 if (!active) throw new Error(uncertain);
+                const effect = betaflightPersistenceEffect(command);
                 const scoped = { ...options };
                 admitted.add(scoped);
-                if (command === msp.MSP_EEPROM_WRITE) {
+                if (effect === 'globalCommit') {
                   const prior = scoped.beforeFirstDispatch;
                   scoped.beforeFirstDispatch = () => {
                     prior?.();
                     stillOwned();
                   };
                 }
-                if (setters.has(command) || calibrations.has(command)) {
+                if (effect !== 'none' && effect !== 'globalCommit') {
                   const w = { command, payload: hex(payload) };
                   const before = scoped.beforeFirstDispatch;
                   scoped.beforeFirstDispatch = () => {
@@ -426,13 +417,13 @@ export function attachBetaflightWriteJournal(
                     const request = hex(payload);
                     // Keep only structurally qualified inputs used by the public editors.
                     const valid =
-                      command === msp.MSP2_GET_TEXT
+                      command === MSP2_GET_TEXT
                         ? payload.length === 1 &&
                           frame.payload[0] === payload[0] &&
                           frame.payload.length === (frame.payload[1] ?? -3) + 2
-                        : command === msp.MSP_FEATURE_CONFIG
+                        : command === MSP_FEATURE_CONFIG
                         ? frame.payload.length === 4
-                        : command === msp.MSP_BATTERY_CONFIG
+                        : command === MSP_BATTERY_CONFIG
                         ? frame.payload.length === 13
                         : frame.payload.length > 0;
                     if (valid && options.wireFormat !== 'v2-over-v1')
@@ -443,14 +434,13 @@ export function attachBetaflightWriteJournal(
                         value: hex(frame.payload),
                       });
                   }
-                  if (command === msp.MSP_EEPROM_WRITE && record) {
+                  if (effect === 'globalCommit' && record) {
                     if (frame.payload.length) throw new Error(uncertain);
                     if (
-                      record.betaflight?.writes.some(
-                        w =>
-                          w.command === msp.MSP2_COMMON_SET_SERIAL_CONFIG ||
-                          w.command === msp.MSP_SET_FEATURE_CONFIG,
-                      )
+                      record.betaflight?.writes.some(w => {
+                        const setting = betaflightPersistenceEffect(w.command);
+                        return setting === 'ports' || setting === 'features';
+                      })
                     ) {
                       const token = record.token;
                       await certify(client, journal, uid, () => {
@@ -479,6 +469,26 @@ export function attachBetaflightWriteJournal(
     },
   };
 }
+// Passive display hint only. Saves always acquire the board lock and check
+// the on-board anchor. A missing marker, debt, or lost epoch needs inspection.
+export function getBetaflightColdOwner(
+  client: MspRequester,
+): string | undefined {
+  const owner = owners.get(client);
+  const journal = journals.get(client);
+  if (!owner || owner.epoch !== epochOf(client) || !journal) return;
+  try {
+    if (
+      !journal.read(owner.uid) &&
+      journal.read(qualificationKey(owner.uid))?.section ===
+        'verified-cold-boot'
+    )
+      return owner.uid;
+  } catch {
+    // Fall back to the normal inspection when storage is unavailable.
+  }
+}
+
 export async function readBetaflightPending(
   client: MspRequester,
   check?: () => void,
@@ -543,10 +553,10 @@ export async function withBetaflightClockRecovery<T>(
             wroteClock = true;
           } else if (
             (command !== 247 &&
-              command !== msp.MSP_TX_INFO &&
-              command !== msp.MSP_FC_VERSION &&
-              command !== msp.MSP_BOXIDS &&
-              command !== msp.MSP_STATUS_EX) ||
+              command !== MSP_TX_INFO &&
+              command !== MSP_FC_VERSION &&
+              command !== MSP_BOXIDS &&
+              command !== MSP_STATUS_EX) ||
             payload.length
           ) {
             throw new Error(uncertain);

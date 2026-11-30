@@ -1,3 +1,15 @@
+import {
+  MSP_SET_LED_COLORS,
+  MSP_SET_LED_STRIP_CONFIG,
+  MSP_SET_LED_STRIP_MODECOLOR,
+  MSP2_SET_LED_STRIP_CONFIG_VALUES,
+} from './ledStripCommands';
+import {
+  MSP_COPY_PROFILE,
+  MSP_SET_RESET_CURR_PID,
+  MSP_SET_SIMPLIFIED_TUNING,
+} from './pidProfileCommands';
+
 /**
  * MSP command numbers this pass uses - each verified against Betaflight's
  * actual source at the pinned commit recorded in mspCommandSources.ts
@@ -501,6 +513,85 @@ export const MSP2_GYRO_SENSOR_ACTIVE = 0x300d;
  * measurement, so no decoder is offered for it in this pass.
  */
 export const MSP_SONAR_ALTITUDE = 58;
+
+/** Describes persistence effects without granting callers access to any setter.
+ * The user-facing owner of each command still builds and dispatches its payload.
+ * Profile selection/copy and asynchronous calibration can also alter live RAM.
+ */
+export type BetaflightPersistenceEffect =
+  | 'none'
+  | 'setting'
+  | 'ports'
+  | 'features'
+  | 'battery'
+  | 'text'
+  | 'calibration'
+  | 'globalCommit';
+
+const ordinarySettingCommands = new Set<number>([
+  MSP_SET_MODE_RANGE,
+  MSP_SET_FAILSAFE_CONFIG,
+  MSP_SET_RXFAIL_CONFIG,
+  MSP_SET_GPS_RESCUE,
+  MSP_SET_CURRENT_METER_CONFIG,
+  MSP_SET_VOLTAGE_METER_CONFIG,
+  MSP_SET_BLACKBOX_CONFIG,
+  MSP_SET_OSD_CONFIG,
+  MSP_SET_VTX_CONFIG,
+  MSP_SET_VTXTABLE_BAND,
+  MSP_SET_VTXTABLE_POWERLEVEL,
+  MSP_SET_BOARD_ALIGNMENT_CONFIG,
+  MSP_SET_NAME,
+  MSP_SET_RX_CONFIG,
+  MSP_SET_RSSI_CONFIG,
+  MSP_SET_RX_MAP,
+  MSP_SET_ARMING_CONFIG,
+  MSP_SET_BEEPER_CONFIG,
+  MSP_SET_FILTER_CONFIG,
+  MSP_SET_PID_ADVANCED,
+  MSP_SET_PID,
+  MSP_SET_RC_TUNING,
+  MSP2_SET_MOTOR_OUTPUT_REORDERING,
+  MSP_SET_MIXER_CONFIG,
+  MSP_SET_ADVANCED_CONFIG,
+  MSP_SET_MOTOR_3D_CONFIG,
+  MSP_SET_RC_DEADBAND,
+  MSP_SET_MOTOR_CONFIG,
+  MSP_SET_GPS_CONFIG,
+  MSP_SET_SENSOR_CONFIG,
+  MSP_SET_SENSOR_ALIGNMENT,
+  MSP_SET_COMPASS_CONFIG,
+  MSP_SET_ACC_TRIM,
+  MSP_SELECT_SETTING,
+  MSP_SET_LED_COLORS,
+  MSP_SET_LED_STRIP_CONFIG,
+  MSP_SET_LED_STRIP_MODECOLOR,
+  MSP2_SET_LED_STRIP_CONFIG_VALUES,
+  MSP_COPY_PROFILE,
+  MSP_SET_RESET_CURR_PID,
+  MSP_SET_SIMPLIFIED_TUNING,
+]);
+export function betaflightPersistenceEffect(
+  command: number,
+): BetaflightPersistenceEffect {
+  switch (command) {
+    case MSP2_COMMON_SET_SERIAL_CONFIG:
+      return 'ports';
+    case MSP_SET_FEATURE_CONFIG:
+      return 'features';
+    case MSP_SET_BATTERY_CONFIG:
+      return 'battery';
+    case MSP2_SET_TEXT:
+      return 'text';
+    case MSP_EEPROM_WRITE:
+      return 'globalCommit';
+    case MSP_ACC_CALIBRATION:
+    case MSP_MAG_CALIBRATION:
+      return 'calibration';
+    default:
+      return ordinarySettingCommands.has(command) ? 'setting' : 'none';
+  }
+}
 
 /**
  * THE ONLY MOTOR *WRITE* COMMAND IN THIS REPOSITORY, AND A CONSTANT ONLY.

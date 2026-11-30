@@ -14,6 +14,11 @@ export async function acquireBetaflightRawLease(
 ): Promise<BetaflightRawLease> {
   return () => {};
 }
+export function getBetaflightColdOwner(
+  _client: MspRequester,
+): string | undefined {
+  return undefined;
+}
 export async function readBetaflightPending(
   _client: MspRequester,
   _check?: () => void,

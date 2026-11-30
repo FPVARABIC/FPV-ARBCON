@@ -6,6 +6,7 @@ import type { PowerSessionCoordinator } from './PowerConfigurationController';
 function fixture() {
   const state = {
     generation: 1,
+    epoch: 1,
     token: 'tx',
     uid: 'board-A',
     minor: 47,
@@ -23,7 +24,7 @@ function fixture() {
   const now = Date.UTC(2026, 10, 30, 12, 0, 0);
   const wire: number[] = [];
   const mkClient = () => ({
-    getEpoch: () => 1,
+    getEpoch: () => state.epoch,
     async request(cmd: number, payload: Uint8Array, opts: MspRequestOptions) {
       opts.beforeFirstDispatch?.();
       wire.push(cmd);
@@ -118,6 +119,7 @@ function fixture() {
     motorsActive: () => false,
     now: () => now,
     hasRecord: () => state.storageHint,
+    owner: () => (state.cleared && !state.pending ? state.uid : undefined),
     read: reads,
     locked: async <T>(
       c: MspRequester,
@@ -258,4 +260,36 @@ it('accepts only the tested final 1.48 clock contract', async () => {
   expect((await h.inspect()).stage).toBe('PREPARE');
   h.state.version = '2026.6.2-RC1';
   expect((await h.inspect()).stage).toBe('UNSUPPORTED');
+});
+
+it('skips passive Setup reads only for the clean UID in the verified physical session and epoch', async () => {
+  const h = fixture();
+  await h.service.prepare(h.key(), await h.inspect(), h.visible);
+  h.reconnect();
+  h.state.rtc = undefined;
+  await h.service.verify(h.key(), await h.inspect(), h.visible);
+  h.reads.mockClear();
+  const count = h.wire.length;
+  await h.service.inspect(h.key(), 'SETUP', h.visible);
+  expect(h.reads).not.toHaveBeenCalled();
+  expect(h.wire).toHaveLength(count);
+  h.state.uid = 'board-B';
+  await h.service.inspect(h.key(), 'SETUP', h.visible);
+  expect(h.reads).toHaveBeenCalledTimes(1);
+  h.state.uid = 'board-A';
+  h.state.pending = true;
+  await h.service.inspect(h.key(), 'SETUP', h.visible);
+  expect(h.reads).toHaveBeenCalledTimes(2);
+  h.state.pending = false;
+  h.state.generation++;
+  await h.service.inspect(h.key(), 'SETUP', h.visible);
+  expect(h.reads).toHaveBeenCalledTimes(3);
+  h.state.generation--;
+  h.state.epoch++;
+  await h.service.inspect(h.key(), 'SETUP', h.visible);
+  expect(h.reads).toHaveBeenCalledTimes(4);
+  h.state.epoch--;
+  h.reconnect();
+  await h.service.inspect(h.key(), 'SETUP', h.visible);
+  expect(h.reads).toHaveBeenCalledTimes(5);
 });

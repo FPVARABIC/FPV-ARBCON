@@ -8,6 +8,13 @@ import {
   type BetaflightClockTicket,
 } from '../../platforms/react-native/protocol/betaflightClockRecovery';
 import BetaflightRecoveryBanner from './BetaflightRecoveryBanner.web';
+import PowerBatteryScreen, {
+  type PowerControllerPort,
+} from './PowerBatteryScreen';
+import {
+  acquireMotorConfigurationInterlock,
+  isMotorConfigurationTransactionActive,
+} from '../../platforms/react-native/protocol/motorConfigurationInterlock';
 
 jest.mock(
   '../../platforms/react-native/protocol/betaflightClockRecovery',
@@ -94,7 +101,6 @@ it('requires consent to prepare the clock and a separate explicit verification',
     expect.any(Function),
   );
   expect(clock.verify).not.toHaveBeenCalled();
-  clock.inspect.mockResolvedValueOnce(undefined);
   await press('bf-recovery-verify');
   expect(clock.verify).toHaveBeenCalledWith(
     connection,
@@ -151,9 +157,71 @@ it('shows connection qualification on Setup before any attempt to write', async 
   await act(async () => {
     jest.mocked(Alert.alert).mock.lastCall![2]![1].onPress?.();
   });
-  clock.inspect.mockResolvedValueOnce(undefined);
   await press('bf-recovery-verify');
   expect(find('bf-recovery-result')[0].props.children).toBe(
     'أصبح الحفظ متاحًا بعد التحقق من إعادة تشغيل اللوحة.',
   );
+});
+
+it('loads Power on the first click immediately after the verification success is visible', async () => {
+  const client = { request: jest.fn() };
+  let releaseInspection: (() => void) | undefined;
+  clock.inspect
+    .mockResolvedValueOnce({ ...verify, section: 'adoption', tab: 'SETUP' })
+    .mockImplementation(async () => {
+      // Keep an unsolicited follow-up board read outstanding during the navigation.
+      const lock = acquireMotorConfigurationInterlock(client);
+      await new Promise<void>(resolve => {
+        releaseInspection = resolve;
+      });
+      lock.release();
+      return undefined;
+    });
+  const power: PowerControllerPort = {
+    load: jest.fn(async () =>
+      isMotorConfigurationTransactionActive(client)
+        ? { kind: 'REJECTED' as const, reason: 'CONFIGURATION_BUSY' as const }
+        : {
+            kind: 'LOADED' as const,
+            snapshot: {
+              battery: {
+                minCellCentivolts: 330,
+                maxCellCentivolts: 430,
+                warningCellCentivolts: 350,
+                capacityMah: 1500,
+                voltageMeterSource: 1,
+                currentMeterSource: 1,
+              },
+              voltageMeters: [],
+              currentMeters: [],
+            },
+          },
+    ),
+    save: jest.fn(),
+  };
+  try {
+    await open('SETUP');
+    await press('bf-recovery-verify');
+    expect(find('bf-recovery-result')[0].props.children).toContain(
+      'أصبح الحفظ متاحًا',
+    );
+    await act(async () => {
+      tree.update(
+        <PowerBatteryScreen
+          sessionKey={connection}
+          active
+          onOpenMotors={() => {}}
+          controller={power}
+        />,
+      );
+    });
+    expect(power.load).toHaveBeenCalledTimes(1);
+    expect(find('power-capacity').length).toBeGreaterThan(0);
+    expect(power.save).not.toHaveBeenCalled();
+    expect(clock.inspect).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => {
+      releaseInspection?.();
+    });
+  }
 });

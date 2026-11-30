@@ -8,6 +8,11 @@ const transactionToken =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const keyFor = (boardKey: string) => 'fpv-arabic:pending-save:v1:' + boardKey;
 
+/** Storage events with a null key represent clearing the whole origin. */
+export function isBetaflightSaveJournalChange(key: string | null): boolean {
+  return key === null || key.startsWith(keyFor('BTFL:'));
+}
+
 function read(boardKey: string): BoardSaveRecord | undefined {
   try {
     if (!navigator.locks || !globalThis.crypto?.randomUUID)

@@ -17,6 +17,7 @@ import {
 import { isMotorTestSessionActive } from './motorTestCapability';
 import { readConfigurationDisarmGuard } from './configurationDisarmGuard';
 import {
+  getBetaflightColdOwner,
   readBetaflightPending,
   withBetaflightClockRecovery,
 } from './betaflightWriteJournal';
@@ -91,6 +92,7 @@ type Services = {
   ready(): boolean;
   motorsActive(session: string): boolean;
   hasRecord(tab: MainTabKey): boolean;
+  owner: typeof getBetaflightColdOwner;
   read: typeof readBetaflightPending;
   locked: typeof withBetaflightClockRecovery;
   now(): number;
@@ -200,6 +202,14 @@ async function clockState(
 export class BetaflightClockRecovery {
   private readonly tickets = new WeakMap<BetaflightClockTicket, Capture>();
   private readonly anchors = new Map<string, Anchor>();
+  private readonly reviewed = new WeakMap<
+    object,
+    {
+      uid: string;
+      key: SetupUiSessionKey;
+      epoch: number;
+    }
+  >();
   private readonly clientIds = new WeakMap<object, number>();
   private nextId = 0;
   constructor(private readonly env: Services) {}
@@ -311,6 +321,18 @@ export class BetaflightClockRecovery {
   ): Promise<BetaflightClockTicket | undefined> {
     if (!visible() || (tab !== 'SETUP' && !this.env.hasRecord(tab))) return;
     const c = this.capture(key, visible);
+    // A clean, already reviewed Setup has no recovery panel. Do not take the
+    // configuration interlock for a redundant UID read: the next tab may
+    // need that link for its first load. This hint never admits a write.
+    const previous = this.reviewed.get(c.client);
+    if (
+      tab === 'SETUP' &&
+      previous?.key.sessionId === key.sessionId &&
+      previous.key.generation === key.generation &&
+      previous.epoch === c.epoch &&
+      this.env.owner(c.client) === previous.uid
+    )
+      return;
     return this.run(c, visible, true, async check => {
       const record = await this.env.read(c.client, check, tab === 'SETUP');
       if (!record || SECTIONS[record.section] !== tab) return;
@@ -470,7 +492,7 @@ export class BetaflightClockRecovery {
     visible: () => boolean,
   ): Promise<void> {
     const c = this.getTicket(key, ticket, 'VERIFY');
-    await this.run(c, visible, false, check =>
+    const verifiedUid = await this.run(c, visible, false, check =>
       this.env.locked(
         c.client,
         ticket.section,
@@ -493,10 +515,16 @@ export class BetaflightClockRecovery {
           const disarmed = await this.disarm(requester, c, check);
           disarmed();
           clearAfterVerifiedRestart();
+          return uid;
         },
         check,
       ),
     );
+    this.reviewed.set(c.client, {
+      uid: verifiedUid,
+      key: { ...key },
+      epoch: c.epoch,
+    });
     this.anchors.delete(ticket.token);
   }
 }
@@ -506,6 +534,7 @@ export const betaflightClockRecovery = new BetaflightClockRecovery({
   ready: () => setupAppStateTelemetryOwner.getPhase() === 'ACTIVE',
   motorsActive: isMotorTestSessionActive,
   hasRecord,
+  owner: getBetaflightColdOwner,
   read: readBetaflightPending,
   locked: withBetaflightClockRecovery,
   now: Date.now,

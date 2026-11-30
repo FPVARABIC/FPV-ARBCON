@@ -226,10 +226,20 @@ async def qualify_new_inav_board(page, wire, restart_simulator, *, warmup_second
     assert not writes.intersection(wire.commands[first:]), wire.commands[first:]
 
 
-async def qualify_new_betaflight_board(page, wire, restart_simulator, *, check_hot_reconnect=False):
+async def qualify_new_betaflight_board(page, wire, restart_simulator, *, check_hot_reconnect=False, section="SETUP"):
     """Exercise first-use admission on a real SITL process, retaining the same page/UID."""
     get = page.get_by_test_id
     first = len(wire.commands)
+    async def open_original_editor():
+        if section == 'SETUP':
+            return
+        await get(f'main-rail-{section}').click()
+        if section == 'CONFIGURATIONS':
+            await get('configurations-beeper-unavailable').wait_for(state='attached')
+        elif section == 'PORTS':
+            await page.locator('[data-testid^="ports-card-toggle-"]').first.wait_for()
+
+    await open_original_editor()
     await get('bf-recovery-prepare').click()
     await page.get_by_role('alertdialog').get_by_text('أوافق على التهيئة', exact=True).click()
     await expect(get('bf-recovery-verify')).to_be_visible()
@@ -237,24 +247,28 @@ async def qualify_new_betaflight_board(page, wire, restart_simulator, *, check_h
     assert 246 in prepared and 250 not in prepared, prepared
 
     async def reconnect(cold):
+        if section != 'SETUP':
+            await get('main-rail-SETUP').click()
         await get('setup-chrome-disconnect').click()
         await get('start-configure').wait_for()
         if cold:
             restart_simulator()
         await get('start-configure').click()
+        await open_original_editor()
         await get('bf-recovery-verify').wait_for()
 
     if check_hot_reconnect:
         await reconnect(False)
         await get('bf-recovery-verify').click()
-        await expect(get('bf-recovery-result')).not_to_be_empty()
+        await expect(get('bf-recovery-result')).to_contain_text('ما زالت ساعة المتحكم مضبوطة')
         await expect(get('bf-recovery-verify')).to_be_visible()
     await reconnect(True)
     await get('bf-recovery-verify').click()
-    await expect(get('bf-recovery-result')).to_contain_text('أصبح الحفظ متاحًا')
+    success = 'أصبح الحفظ متاحًا' if section == 'SETUP' else 'تأكّدت إعادة تشغيل المتحكم'
+    await expect(get('bf-recovery-result')).to_contain_text(success)
     commands = wire.commands[first:]
     assert commands.count(246) == 1 and 250 not in commands, commands
-    return {'prepare': prepared, 'allCommands': commands, 'hotReconnectChecked': check_hot_reconnect}
+    return {'prepare': prepared, 'allCommands': commands, 'hotReconnectChecked': check_hot_reconnect, 'section': section}
 
 
 async def verify(args, url, restart_inav, switch_betaflight):

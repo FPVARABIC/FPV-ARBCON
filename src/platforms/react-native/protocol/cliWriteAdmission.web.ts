@@ -8,7 +8,7 @@ import {RNMspTransport} from './RNMspTransport';
 async function requireBetaflight(requester: MspRequester): Promise<void> {
   const reply = await requester.request(MSP_FC_VARIANT, new Uint8Array(0), {wireFormat: 'v1'});
   if (reply.payload.length !== 4 || decodeFcVariant(reply.payload).identifier !== 'BTFL') {
-    throw new Error('يتطلب إرسال أوامر الطرفية في الويب التحقق من هوية لوحة Betaflight.');
+    throw new Error('يتطلب إرسال أوامر الطرفية التحقق من هوية المتحكم ودعم الفيرموير لهذه الوظيفة.');
   }
 }
 
