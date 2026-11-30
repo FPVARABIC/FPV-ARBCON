@@ -74,7 +74,9 @@ test('only a supported inspection request reaches the client in native v2', asyn
       read => read(20),
     ),
   ).resolves.toBe(empty);
-  expect(client.request).toHaveBeenCalledWith(20, empty, { wireFormat: 'v2' });
+  expect(client.request).toHaveBeenCalledWith(20, empty, {
+    wireFormat: 'v2', beforeFirstDispatch: expect.any(Function),
+  });
   for (const [cmd, data] of [
     [250, []],
     [118, [254]],
@@ -273,3 +275,76 @@ test('a telemetry read that never settles releases configuration ownership at th
     jest.useRealTimers();
   }
 });
+
+function acknowledge(wire: FakeMspTransport, command: number) {
+  wire.resolveNextWrite();
+  wire.emitData(buildMspFrameBytes(command, empty, {wireFormat: 'v1', direction: 'response'}));
+}
+
+test('reopening a section discards its previous queued poll before the wire', async () => {
+  const wire = new FakeMspTransport();
+  const fc = new MspClient(wire, key.sessionId);
+  const scheduler = createMspTelemetryScheduler(fc, {singleFlight: true});
+  const poll = {
+    id: 'inav-navigation-status', command: 121, intervalMs: 750, staleAfterMs: 2500,
+    priority: -1, decode: () => 'current',
+  };
+
+  try {
+    const first = fc.request(MSP_RAW_GPS, empty, {wireFormat: 'v1'});
+    const leave = scheduler.registerPoll(poll);
+    scheduler.tick();
+    expect(scheduler.describeDiagnostics().inFlightCount).toBe(1);
+    leave();
+    const release = scheduler.registerPoll(poll);
+    acknowledge(wire, MSP_RAW_GPS);
+    await first;
+    expect(wire.writeLog).toHaveLength(1);
+    await scheduler.waitUntilIdle();
+    expect(scheduler.getValue(poll.id).status).toBe('WAITING');
+    scheduler.tick();
+    expect(wire.writeLog).toHaveLength(2);
+    acknowledge(wire, poll.command);
+    await scheduler.waitUntilIdle();
+    expect(scheduler.getValue(poll.id)).toMatchObject({status: 'FRESH', value: 'current'});
+    release();
+  } finally {
+    fc.dispose();
+  }
+});
+
+test.each(['leave section', 'replace board'] as const)(
+  'a mission read waiting in the MSP FIFO never reaches the wire after %s',
+  async transition => {
+    const wire = new FakeMspTransport();
+    const fc = new MspClient(wire, key.sessionId);
+    (session.getActiveMspClient as jest.Mock).mockReturnValue(fc);
+    let visible = true;
+    const first = fc.request(MSP_RAW_GPS, empty, {wireFormat: 'v1'});
+    let submitted!: () => void;
+    const queued = new Promise<void>(resolve => { submitted = resolve; });
+    const request = fc.request.bind(fc);
+    jest.spyOn(fc, 'request').mockImplementation((command, payload, options) => {
+      const reply = request(command, payload, options);
+      submitted();
+      return reply;
+    });
+
+    try {
+      const inspection = readInavScreen(key, () => visible, read => read(20)).then(
+        () => 'accepted', () => 'discarded',
+      );
+      await queued;
+      if (transition === 'leave section') visible = false;
+      else (session.getSessionKey as jest.Mock).mockReturnValue({...key, generation: key.generation + 1});
+      acknowledge(wire, MSP_RAW_GPS);
+      await first;
+      expect(wire.writeLog).toHaveLength(1);
+      expect(await inspection).toBe('discarded');
+      expect(isMotorConfigurationTransactionActive(fc)).toBe(false);
+      expect(fc.getState()).toBe('READY');
+    } finally {
+      fc.dispose();
+    }
+  },
+);

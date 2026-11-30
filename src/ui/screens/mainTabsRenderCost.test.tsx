@@ -91,7 +91,7 @@ function mockProbe(name: string) {
 jest.mock('./SetupScreen', () => mockProbe('SETUP'));
 jest.mock('./MotorsScreen', () => mockProbe('MOTORS'));
 jest.mock('./PortsScreen', () => mockProbe('PORTS'));
-jest.mock('./GpsScreen', () => mockProbe('GPS'));
+jest.mock('./LocationScreen', () => mockProbe('GPS'));
 jest.mock('./ConfigurationsScreen', () => mockProbe('CONFIGURATIONS'));
 jest.mock('./ReceiverScreen', () => mockProbe('RECEIVER'));
 jest.mock('./PidTuningScreen', () => mockProbe('PID'));

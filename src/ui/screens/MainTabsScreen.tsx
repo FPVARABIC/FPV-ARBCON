@@ -54,7 +54,7 @@ import { MOTOR_DEPARTURE_BOUND_MILLIS } from '../../core/state/motorDepartureGat
 import type { MotorDepartureVerdict } from '../../core/state/motorDepartureGate';
 import PortsScreen from './PortsScreen';
 import {InavPortsEditor, InavGeneralEditor, InavModesEditor} from './InavConfigurationScreen';
-import GpsScreen from './GpsScreen';
+import LocationScreen from './LocationScreen';
 import ConfigurationsScreen from './ConfigurationsScreen';
 import ReceiverScreen from './ReceiverScreen';
 import PidTuningScreen from './PidTuningScreen';
@@ -77,7 +77,7 @@ import {useVerifiedWorkspaceIdentity} from '../session/useVerifiedWorkspaceIdent
 import {workspaceProfile, type WorkspaceProfile} from '../../core/protocol/msp/identification/workspaceProfile';
 import {InavMixerScreen} from './InavMixerScreen';
 import {InavProgrammingScreen} from './InavProgrammingScreen';
-import {FamilyOverview, InavSensors, InavNavigation} from './InavWorkspace';
+import {FamilyOverview, InavSensors} from './InavWorkspace';
 import type { RootStackParamList } from '../../navigation/types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Setup'>;
@@ -677,13 +677,10 @@ function WorkspaceTabs(props: Props & {profile: WorkspaceProfile}): React.JSX.El
           <TabPanel
             tabKey="GPS"
             active={activeTab === 'GPS'}
-            Screen={GpsScreen as never}
+            Screen={LocationScreen as never}
             screenProps={gpsProps}
           />
         ) : null}
-        {mountedTabs.includes('NAVIGATION') && (
-          <TabPanel tabKey="NAVIGATION" active={activeTab === 'NAVIGATION'} Screen={InavNavigation as never} screenProps={sensorsProps} />
-        )}
         {mountedTabs.includes('MIXER') && (
           <TabPanel
             tabKey="MIXER"

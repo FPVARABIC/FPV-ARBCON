@@ -68,6 +68,7 @@ class PortBridge:
         self.commands = []
         self.sent_at = []
         self.future_api = False
+        self.test_gps_sample = None
         self.drop_ack = None
         self.waiting_ack = None
         self.dropped = []
@@ -76,6 +77,11 @@ class PortBridge:
         self.release = asyncio.Event()
         self.waypoint_delay = 0
         self.waypoint_started = asyncio.Event()
+
+    def hold_next(self, command):
+        self.held.clear()
+        self.release.clear()
+        self.hold_command = command
 
     async def open(self):
         for attempt in range(40):
@@ -136,6 +142,21 @@ class PortBridge:
         # Deliberately unverified API. All other responses still originate at SITL.
         if self.future_api and command == 1:
             await self.page.evaluate('b => window.receiveSerial(b)', [36,77,62,3,1,0,2,6,6])
+            return
+        # Only the positive-fix map test supplies a synthetic GPS reply.
+        # Stock SITL has no GNSS receiver; all its other replies pass through.
+        if command == 106 and self.test_gps_sample is not None:
+            payload = self.test_gps_sample
+            if packet.startswith(b'$X<'):
+                body = struct.pack('<BHH', 0, command, len(payload)) + payload
+                response = b'$X>' + body + bytes([crc8(body)])
+            else:
+                body = bytes([len(payload), command]) + payload
+                checksum = 0
+                for byte in body:
+                    checksum ^= byte
+                response = b'$M>' + body + bytes([checksum])
+            await self.page.evaluate('b => window.receiveSerial(b)', list(response))
             return
         if self.drop_ack == command:
             self.waiting_ack, self.drop_ack = command, None
@@ -208,12 +229,18 @@ async def verify(args, url, restart_inav, switch_betaflight):
 
         async def visit(tab, screen):
             start = perf_counter()
+            # MAP and MISSION are nested panels of the single GPS destination.
+            primary = 'GPS' if tab in ('MAP', 'MISSION') else tab
             # A resize can replace the rail with the strip before a click settles.
-            await page.locator(f'[data-testid="main-rail-{tab}"]:visible, [data-testid="main-tab-{tab}"]:visible').click()
+            await page.locator(f'[data-testid="main-rail-{primary}"]:visible, [data-testid="main-tab-{primary}"]:visible').click()
+            if primary == 'GPS' and screen != 'main-tab-panel-GPS':
+                section = by_id('location-section-' + ('status' if tab == 'GPS' else tab.lower()))
+                if await section.get_attribute('aria-selected') != 'true':
+                    await section.click()
             try:
                 await by_id(screen).wait_for(state='visible')
             except BrowserTimeout as error:
-                panel = by_id('main-tab-panel-' + tab)
+                panel = by_id('main-tab-panel-' + primary)
                 detail = await panel.inner_text() if await panel.is_visible() else await page.locator('body').inner_text()
                 raise AssertionError(f'{tab} / {screen}, recent MSP {bridge.commands[-14:]}, {detail[-900:]}') from error
             timings.append(round((perf_counter() - start) * 1000))
@@ -223,11 +250,82 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await by_id('main-tabs').wait_for(state='detached')
             await by_id('start-configure').wait_for()
 
+        async def check_location_workspace():
+            # A SET, EEPROM or a poll from any other section fails the allowlist.
+            # Hold a real status request across a section switch, then release it.
+            first = len(bridge.commands)
+            await visit('GPS', 'inav-gps-statistics')
+            bridge.hold_next(166)
+            await asyncio.wait_for(bridge.held.wait(), 5)
+            try:
+                await by_id('location-section-map').click()
+                await by_id('location-map').wait_for()
+            finally:
+                bridge.release.set()
+            await by_id('location-map-empty').get_by_text('بانتظار تثبيت صالح لتحديد موقع الطائرة.').wait_for()
+            assert await by_id('location-map-marker').count() == 0
+            assert await by_id('location-map-open-external').is_disabled()
+            mark = len(bridge.commands)
+            # Longer than the 2500 ms interval of the section we just left.
+            await asyncio.sleep(2.8)
+            map_polls = bridge.commands[mark:]
+            assert set(map_polls) == {106}, map_polls
+
+            # A unique signed position exercises the real wire decoder and RTL
+            # map renderer. No command is sent to set a GNSS position in SITL.
+            bridge.test_gps_sample = struct.pack('<BBiihHHH', 2, 9, 523456789, -41234567,
+                                                 21, 0, 0, 75)
+            try:
+                marker = by_id('location-map-marker')
+                await marker.wait_for()
+                assert await by_id('location-map-open-external').is_enabled()
+                assert await by_id('location-map-latitude').inner_text() == '52.3456789°'
+                assert await by_id('location-map-longitude').inner_text() == '-4.1234567°'
+                # Plate carrée: north is up and east is right, independent of RTL.
+                assert abs(float(await marker.get_attribute('cx')) - 175.8765433) < 1e-5
+                assert abs(float(await marker.get_attribute('cy')) - 37.6543211) < 1e-5
+            finally:
+                bridge.test_gps_sample = None
+            await by_id('location-map-empty').wait_for()
+            assert await by_id('location-map-marker').count() == 0
+
+            await by_id('location-section-mission').click()
+            await by_id('inav-nav-mode').wait_for()
+            await by_id('inav-mission-empty').wait_for()
+            mark = len(bridge.commands)
+            await asyncio.sleep(2.8)
+            mission_polls = bridge.commands[mark:]
+            assert set(mission_polls) == {121}, mission_polls
+            # Actual browser Back must stay in the connected workspace.
+            await page.evaluate('history.back()')
+            await by_id('location-map-empty').wait_for()
+            assert await by_id('main-tabs').is_visible()
+            assert await by_id('inav-mission').count() == 0
+            await by_id('location-section-back').click()
+            await by_id('inav-gps-statistics').wait_for()
+            await by_id('location-section-map').click()
+            await by_id('location-map-empty').wait_for()
+            await visit('SETUP', 'family-setup')
+            # Reopen using only the main destination; do not select Status here.
+            await by_id('main-rail-GPS').click()
+            await by_id('inav-gps-statistics').wait_for()
+            assert await by_id('location-section-status').get_attribute('aria-selected') == 'true'
+            assert await by_id('location-map').count() == 0
+            assert await by_id('inav-mission').count() == 0
+            await visit('SETUP', 'family-setup')
+            requests = bridge.commands[first:]
+            unexpected = [command for command in requests if command not in {20, 106, 108, 121, 166}]
+            assert not unexpected, requests
+            return {'main_destinations': 1, 'all_request_counts': dict(Counter(requests)), 'map_steady_requests': map_polls,
+                    'mission_steady_requests': mission_polls, 'map_no_fix': True,
+                    'synthetic_fix': {'latitude': 52.3456789, 'longitude': -4.1234567},
+                    'browser_back': 'map', 'section_back': 'status', 'reopened': 'status'}
+
         async def check_phase3(width, seeded=False):
             measured = {}
             start = len(bridge.commands)
             for tab, screen, ready in [
-                ('NAVIGATION', 'inav-mission', 'inav-mission-row-2' if seeded else 'inav-mission-empty'),
+                ('MISSION', 'inav-mission', 'inav-mission-row-2' if seeded else 'inav-mission-empty'),
                 ('MIXER', 'inav-mixer-screen', 'inav-mixer-ready'),
                 ('SENSORS', 'inav-calibration', 'inav-calibration-values'),
                 ('PROGRAMMING', 'inav-programming', 'inav-programming-ready'),
@@ -238,7 +336,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
                 else:
                     await visit(tab, screen)
                 await by_id(ready).wait_for()
-                panel = by_id('main-tab-panel-' + tab)
+                panel = by_id('main-tab-panel-' + ('GPS' if tab == 'MISSION' else tab))
                 bounds = await panel.bounding_box()
                 content = await by_id(screen).bounding_box()
                 rail = await by_id('main-side-rail').bounding_box() if await by_id('main-side-rail').is_visible() else None
@@ -246,7 +344,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
                 assert content['width'] >= bounds['width'] - 96, (tab, bounds, content)
                 assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (tab, width)
                 measured[tab] = round(content['width'])
-                if tab == 'NAVIGATION' and seeded:
+                if tab == 'MISSION' and seeded:
                     markers = by_id('inav-mission-map').locator('svg circle')
                     await markers.nth(1).wait_for()
                     assert await markers.count() == 2
@@ -274,7 +372,10 @@ async def verify(args, url, restart_inav, switch_betaflight):
                     await by_id('inav-open-health').click()
                     await by_id('inav-sensor-gyro').wait_for()
             commands = bridge.commands[start:]
-            polling = {108, 121, 151}
+            # Opening the GPS destination can deliver its first status sample
+            # before the click into the mission subsection. Section ownership is
+            # checked separately below after the previous request has drained.
+            polling = {106, 108, 121, 151, 166}
             expected = ([20, 118, 118, 20] if seeded else [20]) + [
                 0x2000, 0x2010, 0x1005, 0x2020, 0x2000, 14, 0x203c,
             ] + ([0x203b] if seeded else []) + [0x2028, 0x2027]
@@ -286,11 +387,23 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await page.goto(url)
             await connect()
             await by_id('family-setup').get_by_text('INAV · MSP 2.5').wait_for()
-            assert await page.locator('[data-testid^="main-rail-"]').count() == 9
+            rail = await page.locator('[data-testid^="main-rail-"]').evaluate_all(
+                '(nodes) => nodes.map(n => n.dataset.testid)')
+            assert rail.count('main-rail-GPS') == 1 and 'main-rail-NAVIGATION' not in rail, rail
+            assert len(rail) == 8, rail
+            if args.location_regressions:
+                location = await check_location_workspace()
+                assert not errors, errors
+                print(json.dumps({'status': 'PASS', 'inav_tabs': len(rail), 'unified_location': location,
+                                  'page_errors': errors}, ensure_ascii=False))
+                return
             sizes = [(768, 820), (1024, 768), (1366, 768), (1920, 1080), (2560, 1440), (3440, 2440)]
             for width, height in sizes:
                 await page.set_viewport_size({'width': width, 'height': height})
                 await visit('GPS', 'inav-gps-statistics')
+                for destination, count in [('GPS', 1), ('NAVIGATION', 0)]:
+                    menu = page.locator(f'[data-testid="main-rail-{destination}"]:visible, [data-testid="main-tab-{destination}"]:visible')
+                    assert await menu.count() == count, (width, destination)
                 await by_id('inav-gps-statistics').get_by_text('الرسائل المستلمة').wait_for()
                 assert await by_id('gps-configuration-panel').count() == 0
                 assert await by_id('gps-satellite-panel').count() == 0
@@ -301,7 +414,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
                 assert card['width'] >= bounds['width'] - 96, (width, bounds, card)
                 widths.append({'window': width, 'workspace': round(bounds['width']), 'card': round(card['width'])})
                 assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                await visit('NAVIGATION', 'inav-navigation')
+                await visit('MISSION', 'inav-navigation')
                 await by_id('inav-nav-mode').wait_for()
                 await by_id('inav-mission-empty').wait_for()
                 first = len(bridge.commands)
@@ -316,19 +429,20 @@ async def verify(args, url, restart_inav, switch_betaflight):
                 await visit('SETUP', 'family-setup')
             await page.set_viewport_size({'width': 1440, 'height': 900})
             for _ in range(12):
-                for tab, panel in [('GPS','inav-gps-statistics'), ('NAVIGATION','inav-navigation'),
+                for tab, panel in [('GPS','inav-gps-statistics'), ('MISSION','inav-navigation'),
                                    ('SENSORS','inav-sensor-health'), ('SETUP','family-setup')]:
                     await visit(tab, panel)
             inav_transitions = len(timings)
             counts = dict(Counter(bridge.commands))
             assert set(counts) == {1, 2, 4, 20, 106, 108, 121, 151, 166}, counts
+            location = await check_location_workspace()
             phase3_widths = []
             for width, height in sizes:
                 await page.set_viewport_size({'width': width, 'height': height})
                 phase3_widths.append(await check_phase3(width))
             await page.set_viewport_size({'width': 1440, 'height': 900})
             # Switch tabs while the first mixer read still owns a serial transaction.
-            bridge.hold_command = 0x2000
+            bridge.hold_next(0x2000)
             await visit('MIXER', 'inav-mixer-screen')
             await asyncio.wait_for(bridge.held.wait(), 5)
             first = len(bridge.commands)
@@ -414,7 +528,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await by_id('inav-general-angle-1').fill('-12.3')
             await by_id('inav-general-offset').fill('90')
             general_writes = await save('configurations', [11, 39, 0x1002])
-            await visit('NAVIGATION', 'inav-nav-mode')
+            await visit('MISSION', 'inav-nav-mode')
             await visit('PORTS', 'inav-port-select')
             await choose('inav-port-select', 2)
             mark = len(bridge.commands)
@@ -435,7 +549,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
             first = len(bridge.commands)
             await asyncio.sleep(1.6)
             assert set(bridge.commands[first:]) == {113}, bridge.commands[first:]
-            await visit('NAVIGATION', 'inav-nav-mode')
+            await visit('MISSION', 'inav-nav-mode')
             await by_id('inav-mission-empty').wait_for()
             first = len(bridge.commands)
             await asyncio.sleep(1.6)
@@ -496,7 +610,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await connect()
             first = len(bridge.commands)
             bridge.waypoint_delay = .12
-            await visit('NAVIGATION', 'inav-mission')
+            await visit('MISSION', 'inav-mission')
             await by_id(f'inav-mission-row-{count}').wait_for()
             requests = list(zip(bridge.commands[first:], bridge.sent_at[first:]))
             waypoint_times = [t for c, t in requests if c == 118]
@@ -532,6 +646,11 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await visit('GPS', 'gps-configuration-panel')
             assert await by_id('inav-gps-statistics').count() == 0
             assert await by_id('main-rail-NAVIGATION').count() == 0
+            assert await by_id('location-section-mission').count() == 0
+            await visit('MAP', 'location-map-empty')
+            assert await by_id('inav-mission').count() == 0
+            await by_id('location-section-back').click()
+            await by_id('gps-configuration-panel').wait_for()
             assert await by_id('main-rail-MIXER').count() == 0
             assert await by_id('main-rail-PROGRAMMING').count() == 0
             await visit('SENSORS', 'main-tab-panel-SENSORS')
@@ -604,7 +723,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
             await by_id('web-alert-button-0').click()
             assert await by_id('main-tab-panel-CLI').is_visible()
             assert not errors, errors
-            print(json.dumps({'inav_commands': counts, 'inav_transitions': inav_transitions,
+            print(json.dumps({'inav_commands': counts, 'inav_transitions': inav_transitions, 'unified_location': location,
                               'betaflight_tab_widths': [1280, 3440], 'cli_exclusive_guard': True,
                               'alternating_connections': 20,
                               'viewport_sizes': sizes, 'measured_widths': widths, 'p95_ms_all_transitions': sorted(timings)[int(len(timings)*.95)],
@@ -612,7 +731,7 @@ async def verify(args, url, restart_inav, switch_betaflight):
                               'delayed_waypoints': count, 'interleaved_nav_polls': len(live),
                               'longest_nav_gap_ms': round(longest_gap * 1000),
                               'inav_interrupted_mixer_read': True, 'betaflight_tabs': 17,
-                              'betaflight_1_47_cold_readbacks': bf_editor_checks, 'inav_tabs': 9,
+                              'betaflight_1_47_cold_readbacks': bf_editor_checks, 'inav_tabs': 8,
                               'editor_writes': [general_writes, port_writes, mode_writes], 'editor_field_widths': editor_widths,
                               'cold_restarts': 2, 'lost_eeprom_ack': bridge.dropped, 'unknown_api_tabs': 1, 'page_errors': errors}))
         finally:
@@ -763,16 +882,20 @@ def main():
     parser.add_argument('--chromium', help='Use this browser instead of the installed Playwright Chromium')
     parser.add_argument('--dist', type=Path, default=Path('dist-web'))
     parser.add_argument('--inav-port', type=int, default=15760)
-    parser.add_argument('--repair-regressions', action='store_true',
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument('--location-regressions', action='store_true',
+                        help='Run the unified INAV location, history and wire-ownership checks')
+    checks.add_argument('--repair-regressions', action='store_true',
                         help='Run the F1/F6 browser acceptance cases on INAV only')
     args = parser.parse_args()
-    if not args.repair_regressions and not args.betaflight:
+    inav_only = args.repair_regressions or args.location_regressions
+    if not inav_only and not args.betaflight:
         parser.error('--betaflight is required for the complete simulator run')
     if not (args.dist / 'index.html').is_file():
         parser.error('Build the production web bundle first with npm run build:web')
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         ports = [args.inav_port, args.inav_port + 1]
-        if not args.repair_regressions:
+        if not inav_only:
             ports.append(5761)
         for port in ports:
             with socket.socket() as probe:
@@ -801,7 +924,7 @@ def main():
 
         for name, binary, options in [('inav', args.inav, [f'--tcpbaseport={args.inav_port}']),
                                       ('betaflight', args.betaflight, [])]:
-            if name == 'betaflight' and args.repair_regressions:
+            if name == 'betaflight' and inav_only:
                 continue
             folder = Path(temp) / name
             folder.mkdir()

@@ -84,6 +84,14 @@ function dismiss(id: number): void {
   publish();
 }
 
+/** Browser Back dismisses the front confirmation without choosing an action. */
+export function dismissWebAlertOnBack(): boolean {
+  const current = queue[0];
+  if (!current) return false;
+  dismiss(current.id);
+  return true;
+}
+
 /**
  * Replaces react-native-web's no-op Alert.alert with the queue above.
  * Idempotent: calling it twice does not stack two wrappers, because the

@@ -2,6 +2,8 @@ import {useEffect} from 'react';
 import type {NavigationContainerRef} from '@react-navigation/native';
 
 import type {RootStackParamList} from './types';
+import {goBackWithinLocation} from './useLocationSectionBack.web';
+import {dismissWebAlertOnBack} from '../platforms/web/webAlert';
 
 /**
  * BROWSER BACK, MADE REAL.
@@ -42,7 +44,11 @@ export function useBrowserBackIntegration(
       if (navigation?.canGoBack() === true) {
         // Consume this Back inside the app, and put an entry back so the
         // next Back has something to consume too.
-        navigation.goBack();
+        if (!dismissWebAlertOnBack()) {
+          const withinSection =
+            navigation.getCurrentRoute()?.name === 'Setup' && goBackWithinLocation();
+          if (!withinSection) navigation.goBack();
+        }
         window.history.pushState(null, '', window.location.href);
       }
     };

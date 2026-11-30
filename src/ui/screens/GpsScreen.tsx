@@ -48,6 +48,7 @@ import {
 import type {WorkspaceProfile} from '../../core/protocol/msp/identification/workspaceProfile';
 import type {decodeInavGpsStatistics} from '../../core/protocol/msp/decoding/decodeInavTelemetry';
 import { openMapLocation } from '../../platforms/mapLink';
+import { isUsableGpsPosition } from './locationMapPosition';
 import {isOwnedByDifferentConfigurationSession} from '../../core/state/configurationSessionOwnership';
 import {colors, noticeSurface, radii, spacing, typography, useContentEnvelope} from '../theme';
 import {PROSE_MEASURE} from '../theme';
@@ -75,6 +76,7 @@ export interface GpsScreenProps {
   readonly sessionKey?: SetupUiSessionKey;
   readonly active: boolean;
   readonly onOpenPorts: () => void;
+  readonly onViewMap?: () => void;
   readonly onDirtyChange?: (dirty: boolean) => void;
   readonly controller?: GpsControllerPort;
 }
@@ -261,6 +263,7 @@ export default function GpsScreen({
   sessionKey,
   active,
   onOpenPorts,
+  onViewMap,
   onDirtyChange,
   controller = gpsConfigurationController,
   profile = 'betaflight',
@@ -393,7 +396,7 @@ export default function GpsScreen({
    * one, with «فتح الموقع في تطبيق الخرائط» still enabled - one press away
    * from sending someone to where the aircraft used to be.
    */
-  const positionIsLive = rawTelemetry.status === 'FRESH' && raw?.hasFix === true && !raw.coordinatesIncomplete && (configurationAvailable || raw.fixFlagRaw === 2);
+  const positionIsLive = rawTelemetry.status === 'FRESH' && raw?.hasFix === true && isUsableGpsPosition(raw, profile);
   const homeIsLive = homeTelemetry.status === 'FRESH' && home !== undefined;
   const ports = snapshot === undefined ? [] : assignedGpsPorts(snapshot);
   const originalDraft = useMemo(
@@ -501,6 +504,7 @@ export default function GpsScreen({
     // to the wrong place, so the handler re-checks rather than trusting
     // the disabled prop.
     if (!positionIsLive || !raw) return;
+    if (onViewMap) return onViewMap();
     // Platform seam, not a behaviour change: Android still opens the same
     // `geo:` intent URI it always did, while the browser build resolves
     // mapLink.web.ts and opens OpenStreetMap over HTTPS - nothing in a
@@ -509,7 +513,7 @@ export default function GpsScreen({
       latitudeDegrees: raw.latitudeDegrees,
       longitudeDegrees: raw.longitudeDegrees,
     });
-  }, [positionIsLive, raw]);
+  }, [onViewMap, positionIsLive, raw]);
 
   const loadMessage =
     loadOutcome?.kind === 'REJECTED'
@@ -691,11 +695,11 @@ export default function GpsScreen({
           </View>
 
           <View style={[styles.card, styles.columnCard]}>
-            <Text style={styles.cardEyebrow}>
-              {t('gpsSystem.positionEyebrow')}
-            </Text>
+            {configurationAvailable && (
+              <Text style={styles.cardEyebrow}>{t('gpsSystem.positionEyebrow')}</Text>
+            )}
             <Text style={styles.cardTitle}>{t(configurationAvailable ? 'gpsSystem.positionTitle' : 'inavWorkspace.coordinates')}</Text>
-            <View style={styles.positionPanel}>
+            <View style={configurationAvailable ? styles.positionPanel : undefined}>
               {/* NO DATUM, NO ARROW.
                   This used to rotate by `home?.directionToHomeDegrees ?? 0`,
                   so with no home reading at all it pointed due north and
@@ -725,13 +729,13 @@ export default function GpsScreen({
                   <Icon name="navigation" size={30} color={colors.accentStrong} />
                 </View>
               ))}
-              <Text style={styles.positionHint} testID="gps-position-hint">
+              {configurationAvailable && <Text style={styles.positionHint} testID="gps-position-hint">
                 {positionIsLive
                   ? t('gpsSystem.positionReady')
                   : rawTelemetry.status === 'STALE'
                   ? t('gpsSystem.positionStale')
                   : t('gpsSystem.positionWaiting')}
-              </Text>
+              </Text>}
             </View>
             <View style={styles.coordinateRow}>
               {/* A coordinate that is merely old is not a weaker fact, it
@@ -747,7 +751,7 @@ export default function GpsScreen({
               />
             </View>
             <Button
-              label={t('gpsSystem.openMap')}
+              label={t(onViewMap ? 'locationWorkspace.showOnMap' : 'gpsSystem.openMap')}
               onPress={openMap}
               variant="secondary"
               icon="map-pin"
@@ -755,9 +759,9 @@ export default function GpsScreen({
               style={styles.blockActionSpacing}
               testID="gps-open-map"
             />
-            <Text style={styles.privacyNote}>
-              {t('gpsSystem.positionPrivacy')}
-            </Text>
+            {!onViewMap && (
+              <Text style={styles.privacyNote}>{t('gpsSystem.positionPrivacy')}</Text>
+            )}
           </View>
         </View>
 

@@ -11,7 +11,6 @@ export type MainTabKey =
   | 'MOTORS'
   | 'PORTS'
   | 'GPS'
-  | 'NAVIGATION'
   | 'MIXER'
   | 'PROGRAMMING'
   | 'CONFIGURATIONS'
@@ -171,9 +170,6 @@ export const MAIN_TABS: readonly MainTabDefinition[] = Object.freeze([
   }),
 ]);
 
-const navigationTab: MainTabDefinition = {
-  key: 'NAVIGATION', labelKey: 'inavWorkspace.navigation', implemented: true,
-};
 const mixerTab: MainTabDefinition = {
   key: 'MIXER', labelKey: 'inavWorkspace.mixer', implemented: true,
 };
@@ -185,7 +181,6 @@ const inavTabs = [
   ...completedTabs.filter(tab =>
     ['SETUP', 'PORTS', 'GPS', 'CONFIGURATIONS', 'MODES'].includes(tab.key),
   ),
-  navigationTab,
   mixerTab,
   ...completedTabs.filter(tab => tab.key === 'SENSORS'),
   programmingTab,

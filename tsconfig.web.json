@@ -61,6 +61,7 @@
    */
   "files": [
     "src/platforms/web/webAlert.test.tsx",
+    "src/navigation/useLocationSectionBack.web.test.tsx",
     "src/platforms/web/webEnvironment.test.ts",
     "src/platforms/mapLink.web.test.ts",
     "src/platforms/supportLink.web.test.ts",

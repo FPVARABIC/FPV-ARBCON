@@ -34,7 +34,6 @@ export const TAB_ICONS: Record<MainTabKey, IconName> = {
   MOTORS: 'fan',
   PORTS: 'cable',
   GPS: 'satellite',
-  NAVIGATION: 'navigation',
   MIXER: 'layers',
   PROGRAMMING: 'binary',
   CONFIGURATIONS: 'settings-2',

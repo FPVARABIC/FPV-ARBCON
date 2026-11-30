@@ -61,6 +61,7 @@ export async function readInavScreen<T>(
       check();
       const reply = await client.request(command, payload, {
         wireFormat: 'v2',
+        beforeFirstDispatch: check,
       });
       check();
       return reply.payload;

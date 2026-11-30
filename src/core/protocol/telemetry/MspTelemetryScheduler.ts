@@ -221,12 +221,13 @@ const EMPTY_PAYLOAD = new Uint8Array(0);
  * then, not something this pass should speculatively add support for
  * now. Flagged here per this pass's own instruction to report design
  * choices rather than silently assume them. */
-const REQUEST_OPTIONS: MspRequestOptions = {wireFormat: 'v1'};
+const TELEMETRY_WIRE_FORMAT = 'v1';
 
 type PollOutcome<T> = {type: 'success'; value: T; updatedAtMs: number} | {type: 'error'; error: unknown};
 
 interface PollRuntimeState<T = unknown> {
   definition: MspPollDefinition<T>;
+  readonly requestOptions: MspRequestOptions;
   /** The next time this poll becomes due. Advanced to
    * `dispatchStartMs + intervalMs` at the START of each dispatch (not at
    * settle time, and not incrementally from the previous dueAtMs) - see
@@ -547,6 +548,16 @@ class MspTelemetrySchedulerImpl implements MspTelemetryScheduler {
   registerPoll<T>(definition: MspPollDefinition<T>): () => void {
     const state: PollRuntimeState<T> = {
       definition,
+      requestOptions: {
+        wireFormat: TELEMETRY_WIRE_FORMAT,
+        // A different MSP user can still hold the wire after tick() queues a poll.
+        // Reject the retired registration even if its ID has since been reused.
+        beforeFirstDispatch: () => {
+          if (this.polls.get(definition.id) !== state) {
+            throw new Error('Telemetry poll registration ended before dispatch');
+          }
+        },
+      },
       // Pass 7.6c: optional phase stagger - default 0 keeps the
       // long-established immediately-due-at-registration behavior.
       dueAtMs: this.clock.now() + (definition.initialDelayMs ?? 0),
@@ -939,7 +950,7 @@ class MspTelemetrySchedulerImpl implements MspTelemetryScheduler {
     poll.dispatchStartedAtMs = dispatchedAtMs;
 
     const payload = poll.definition.requestPayload ?? EMPTY_PAYLOAD;
-    Promise.resolve(this.requester.request(poll.definition.command, payload, REQUEST_OPTIONS))
+    Promise.resolve(this.requester.request(poll.definition.command, payload, poll.requestOptions))
       .then((frame: MspFrame) => {
         if (this.polls.get(poll.definition.id) !== poll) return;
         const value = poll.definition.decode(frame.payload);

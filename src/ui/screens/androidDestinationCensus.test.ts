@@ -78,7 +78,7 @@ function censusScreenNames(): string[] {
 }
 
 type Coverage =
-  | {readonly by: 'INTERACTION_CENSUS'; readonly as: string}
+  | {readonly by: 'INTERACTION_CENSUS'; readonly as: string; readonly files?: readonly string[]}
   | {readonly by: 'DEDICATED_TESTS'; readonly files: readonly string[]; readonly why: string};
 
 /**
@@ -137,7 +137,17 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
   },
   MOTORS: {by: 'INTERACTION_CENSUS', as: 'Motors'},
   PORTS: {by: 'INTERACTION_CENSUS', as: 'Ports'},
-  GPS: {by: 'INTERACTION_CENSUS', as: 'GPS'},
+  GPS: {
+    by: 'INTERACTION_CENSUS',
+    as: 'GPS',
+    files: [
+      'src/core/protocol/msp/decoding/decodeInavTelemetry.test.ts',
+      'src/platforms/react-native/protocol/gpsDetailTelemetry.test.ts',
+      'src/ui/screens/InavMissionPanel.test.tsx',
+      'src/ui/screens/LocationMap.test.tsx',
+      'src/ui/screens/MainTabsScreen.inavTools.test.tsx',
+    ],
+  },
   CONFIGURATIONS: {by: 'INTERACTION_CENSUS', as: 'Configurations'},
   RECEIVER: {by: 'INTERACTION_CENSUS', as: 'Receiver'},
   PID: {by: 'INTERACTION_CENSUS', as: 'PID'},
@@ -147,15 +157,6 @@ const COVERAGE: Readonly<Record<string, Coverage>> = {
   OSD: {by: 'INTERACTION_CENSUS', as: 'OSD'},
   VTX: {by: 'INTERACTION_CENSUS', as: 'VTX'},
   LED: {by: 'INTERACTION_CENSUS', as: 'LED'},
-  NAVIGATION: {
-    by: 'DEDICATED_TESTS',
-    files: [
-      'src/core/protocol/msp/decoding/decodeInavTelemetry.test.ts',
-      'src/platforms/react-native/protocol/gpsDetailTelemetry.test.ts',
-      'src/ui/screens/InavMissionPanel.test.tsx',
-    ],
-    why: 'The INAV navigation tests drive the live report and the stored mission panel on the same destination.',
-  },
   MIXER: {
     by: 'DEDICATED_TESTS',
     files: ['src/core/firmware-adapters/inavMixer.test.ts', 'src/ui/screens/InavMixerScreen.test.tsx', 'src/ui/screens/MainTabsScreen.inavTools.test.tsx'],
@@ -280,17 +281,17 @@ describe('every destination has a named harness behind it', () => {
     expect(unmatched).toEqual([]);
   });
 
-  it('every DEDICATED_TESTS entry names files that exist and says why', () => {
+  it('every named harness exists and each dedicated-only entry explains its coverage', () => {
     const absent: string[] = [];
     const unexplained: string[] = [];
 
     for (const [destination, coverage] of Object.entries(COVERAGE)) {
-      if (coverage.by !== 'DEDICATED_TESTS') continue;
+      if (!coverage.files) continue;
       expect(coverage.files.length).toBeGreaterThan(0);
       for (const file of coverage.files) {
         if (!existsSync(join(REPO_ROOT, file))) absent.push(`${destination} -> ${file}`);
       }
-      if (coverage.why.trim().length < 40) unexplained.push(destination);
+      if (coverage.by === 'DEDICATED_TESTS' && coverage.why.trim().length < 40) unexplained.push(destination);
     }
 
     expect({absent, unexplained}).toEqual({absent: [], unexplained: []});

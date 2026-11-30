@@ -6,6 +6,7 @@ import {
   GPS_DETAIL_RAW_POLL_ID,
   GPS_DETAIL_SATELLITES_POLL_ID,
   acquireGpsDetailTelemetry,
+  acquireGpsPositionTelemetry,
   acquireInavSensorHealth, acquireInavNavStatus,
 } from './gpsDetailTelemetry';
 
@@ -115,6 +116,25 @@ it('registers only INAV commands for each visible destination and drops the reti
   expect(h.unregisters.map(f => f.mock.calls.length)).toEqual([1,1,1,1,0,0]);
   leaveNew();
   expect(h.unregisters.every(f => f.mock.calls.length === 1)).toBe(true);
+});
+
+it('shares the GNSS poll between overlapping map and dashboard leases and rejects stale map ownership', () => {
+  const key = {sessionId: 'map', generation: 15};
+  const h = schedulerHarness();
+  identify('INAV', 2, 5);
+  jest.spyOn(mspSessionCoordinator, 'getTelemetryScheduler').mockReturnValue(h.scheduler);
+  jest.spyOn(mspSessionCoordinator, 'getSessionKey').mockReturnValue(key);
+  const releaseOld = acquireGpsPositionTelemetry({...key, generation: 14});
+  expect(h.definitions).toHaveLength(0);
+  const releaseMap = acquireGpsPositionTelemetry(key);
+  expect(h.definitions.map(d => d.id)).toEqual([GPS_DETAIL_RAW_POLL_ID]);
+  const releaseDashboard = acquireGpsDetailTelemetry(key);
+  expect(h.definitions.map(d => (d as {command?: number}).command)).toEqual([106, 166]);
+  releaseDashboard();
+  releaseOld();
+  expect(h.unregisters.map(fn => fn.mock.calls.length)).toEqual([0, 1]);
+  releaseMap();
+  expect(h.unregisters.map(fn => fn.mock.calls.length)).toEqual([1, 1]);
 });
 
 it.each([['INAV',2,6],['EMUFLIGHT',1,47],['UNKNOWN',2,5]] as const)('issues no panel requests for %s %i.%i', (family,major,minor) => {

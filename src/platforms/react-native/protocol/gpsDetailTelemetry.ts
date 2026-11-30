@@ -40,33 +40,34 @@ interface ActiveRegistration {
   readonly unregister: readonly (() => void)[];
 }
 
+const positionRegistrations = new Map<string, ActiveRegistration>();
 const gpsRegistrations = new Map<string, ActiveRegistration>();
 const navigationRegistrations = new Map<string, ActiveRegistration>();
 const modeRegistrations = new Map<string, ActiveRegistration>();
 const sensorRegistrations = new Map<string, ActiveRegistration>();
 
-/**
- * Registers detailed GPS traffic only while its screen is visible. The
- * reference count prevents a transient double-render from replacing a live
- * registration, while generation checks keep a reused native session id from
- * inheriting polls from an older physical connection.
- */
+/** The location map and GPS dashboard use the same raw-position poll. */
+export function acquireGpsPositionTelemetry(key: SetupUiSessionKey): () => void {
+  return acquireScreenPolls(key, positionRegistrations, (scheduler, profile) => [
+    scheduler.registerPoll({
+      id: GPS_DETAIL_RAW_POLL_ID,
+      command: MSP_RAW_GPS,
+      intervalMs: 750,
+      staleAfterMs: 2500,
+      priority: -1,
+      decode: profile === 'inav-2.5' ? decodeInavDetailedGps : decodeDetailedGps,
+    }),
+  ]);
+}
+
 export function acquireGpsDetailTelemetry(
   sessionKey: SetupUiSessionKey,
 ): () => void {
-  return acquireScreenPolls(
+  const releasePosition = acquireGpsPositionTelemetry(sessionKey);
+  const releaseDetails = acquireScreenPolls(
     sessionKey,
     gpsRegistrations,
     (scheduler, profile) => [
-      scheduler.registerPoll({
-        id: GPS_DETAIL_RAW_POLL_ID,
-        command: MSP_RAW_GPS,
-        intervalMs: 750,
-        staleAfterMs: 2500,
-        priority: -1,
-        decode:
-          profile === 'inav-2.5' ? decodeInavDetailedGps : decodeDetailedGps,
-      }),
       ...(profile === 'betaflight'
         ? [
             scheduler.registerPoll({
@@ -101,6 +102,10 @@ export function acquireGpsDetailTelemetry(
           }),
     ],
   );
+  return () => {
+    releaseDetails();
+    releasePosition();
+  };
 }
 
 export const INAV_ACTIVE_MODES_POLL_ID = 'inav-active-modes';

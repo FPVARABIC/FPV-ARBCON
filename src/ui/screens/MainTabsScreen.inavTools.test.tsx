@@ -97,31 +97,47 @@ it.each([
       'GPS',
       'CONFIGURATIONS',
       'MODES',
-      'NAVIGATION',
       'MIXER',
       'SENSORS',
       'PROGRAMMING',
     ];
     expect(controlIds()).toEqual(inavTabs.map(tabId));
-    for (const name of [
-      'NAVIGATION',
-      'MIXER',
-      'SENSORS',
-      'PROGRAMMING',
-      'SETUP',
-      'MIXER',
-    ]) {
+    const openTab = async (name: string) => {
       const control = controls().find(tab => tab.props.testID === tabId(name))!;
-      await act(async () => {
-        control.props.onPress();
-      });
+      await act(async () => { control.props.onPress(); });
       expect(visiblePanels()).toEqual([`main-tab-panel-${name}`]);
       expect(
         controls()
           .filter(tab => tab.props.accessibilityState.selected)
           .map(tab => tab.props.testID),
       ).toEqual([tabId(name)]);
+    };
+    const section = (name: string) =>
+      renderer!.root.findAll(
+        node => node.props.testID === `location-section-${name}`,
+        {deep: false},
+      );
+    await openTab('GPS');
+    expect(section('status')[0].props.accessibilityState.selected).toBe(true);
+    for (const name of ['map', 'mission']) {
+      const [control] = section(name);
+      await act(async () => { control.props.onPress(); });
+      expect(section(name)[0].props.accessibilityState.selected).toBe(true);
+      expect(visiblePanels()).toEqual(['main-tab-panel-GPS']);
     }
+    await act(async () => { section('back')[0].props.onPress(); });
+    expect(section('map')[0].props.accessibilityState.selected).toBe(true);
+    await act(async () => { section('back')[0].props.onPress(); });
+    expect(section('status')[0].props.accessibilityState.selected).toBe(true);
+    expect(section('back')).toHaveLength(0);
+    await act(async () => { section('mission')[0].props.onPress(); });
+    for (const name of ['MIXER', 'SENSORS', 'PROGRAMMING', 'SETUP', 'GPS']) {
+      await openTab(name);
+    }
+    expect(section('status')[0].props.accessibilityState.selected).toBe(true);
+    // Reconnect while an INAV-only section is open. The next board must
+    // neither inherit that view nor offer it under the shared GPS tab.
+    await act(async () => { section('mission')[0].props.onPress(); });
     for (const [identity, generation, count] of [
       [betaflight, 2, 17],
       [unknownApi, 3, 1],
@@ -129,6 +145,15 @@ it.each([
       await connect(identity, generation);
       expect(controlIds()).toHaveLength(count);
       expect(visiblePanels()).toEqual(['main-tab-panel-SETUP']);
+      expect(section('mission')).toHaveLength(0);
+      if (identity === betaflight) {
+        await openTab('GPS');
+        expect(section('status')[0].props.accessibilityState.selected).toBe(true);
+        expect(section('map')).toHaveLength(1);
+        expect(section('mission')).toHaveLength(0);
+      } else {
+        expect(controlIds()).not.toContain(tabId('GPS'));
+      }
       for (const name of ['MIXER', 'PROGRAMMING', 'NAVIGATION']) {
         expect(controlIds()).not.toContain(tabId(name));
         expect(
